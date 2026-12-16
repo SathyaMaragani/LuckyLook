@@ -3,6 +3,7 @@ import datetime
 import json
 import threading
 
+import events
 import settings
 
 
@@ -19,6 +20,7 @@ def remind_me(at: str, text: str):
         items = json.loads(settings.REMINDERS.read_text(encoding="utf-8")) if settings.REMINDERS.exists() else []
         settings.REMINDERS.write_text(json.dumps(items + [{"at": f"{t:%Y-%m-%d %H:%M}", "text": text}], ensure_ascii=False),
                              encoding="utf-8")
+    events.publish("reminder_set", text=text)
     return f"set for {t:%A %Y-%m-%d %H:%M}. A notification will pop up then, as long as LuckyLook is running."
 
 
@@ -33,6 +35,13 @@ def due_reminders(now=None):
         if due:
             settings.REMINDERS.write_text(json.dumps([r for r in items if r["at"] > now], ensure_ascii=False), encoding="utf-8")
     return [r["text"] + ("" if r["at"] == now else f" (was due {r['at']})") for r in due]
+
+
+def next_due():
+    """When the next reminder is due (a datetime), or None."""
+    with REMIND_LOCK:
+        items = json.loads(settings.REMINDERS.read_text(encoding="utf-8")) if settings.REMINDERS.exists() else []
+    return min((datetime.datetime.strptime(r["at"], "%Y-%m-%d %H:%M") for r in items), default=None)
 
 
 def remember(fact: str):

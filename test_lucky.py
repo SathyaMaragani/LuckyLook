@@ -11,6 +11,7 @@ import shutil
 import sys
 import sqlite3
 import ctypes
+import struct
 import tempfile
 import threading
 import time
@@ -29,6 +30,8 @@ import permissions  # noqa: E402
 import registry  # noqa: E402
 import router  # noqa: E402
 import native  # noqa: E402
+import events as bus  # noqa: E402  (the self-check has its own `events`)
+import pc_events  # noqa: E402
 import settings  # noqa: E402
 import tools_actions  # noqa: E402
 import tools_chat  # noqa: E402
@@ -911,6 +914,83 @@ if native.EXE.exists():
     assert native.call("volume") is None and not native._failed  # not built: quietly Python
     native.EXE = real_exe
     settings.NATIVE, native._core, native._failed = False, None, False
+
+# ---- v1.8: the event bus. Windows says what happened; nothing polls; nothing asks the model ----
+got, ev_lock = [], threading.Lock()
+def took(kind, data):
+    with ev_lock:
+        got.append((kind, data))
+def wait_for(n, seconds=3):
+    t = time.time()
+    while time.time() - t < seconds:
+        with ev_lock:
+            if len(got) >= n:
+                return list(got)
+        time.sleep(0.01)
+    return list(got)
+def broken(kind, data):
+    raise ValueError("a listener's own mistake")
+real_urlopen = urllib.request.urlopen
+urllib.request.urlopen = lambda *a, **k: (_ for _ in ()).throw(AssertionError("an event reached the model"))
+bus.subscribe("*", broken)
+bus.subscribe("*", took)  # after the broken one: still gets everything
+t = time.perf_counter()
+pc_events.message(pc_events.WM_POWERBROADCAST, pc_events.PBT_SUSPEND, 0)
+assert time.perf_counter() - t < 0.01  # publishing doesn't wait for listeners
+pc_events.message(pc_events.WM_POWERBROADCAST, pc_events.PBT_RESUME_AUTO, 0)
+pc_events.message(pc_events.WM_TIMECHANGE, 0, 0)
+pc_events.message(pc_events.WM_ENDSESSION, 0, 0)  # shutdown cancelled: nothing
+display = ctypes.create_string_buffer(bytes(pc_events.guid("6FE69556-704A-47A0-8F24-C28D936FDA47")) + struct.pack("<II", 4, 0))
+assert pc_events.message(pc_events.WM_POWERBROADCAST, pc_events.PBT_SETTING, ctypes.addressof(display))
+pc_events._power.clear()
+pc_events.message(pc_events.WM_POWERBROADCAST, pc_events.PBT_POWERSTATUS, 0)
+pc_events.message(pc_events.WM_POWERBROADCAST, pc_events.PBT_POWERSTATUS, 0)  # nothing changed: no second event
+assert not pc_events.message(0x0F, 0, 0)  # not ours
+seen_kinds = [k for k, d in wait_for(5)]
+assert seen_kinds == ["suspend", "resume", "time_change", "display", "power"], seen_kinds
+assert got[3][1] == {"on": False} and set(got[4][1]) == {"on_ac", "battery_pct", "saver"}
+w = ctypes.windll.user32.CreateWindowExW(0, "STATIC", "t", 0, 0, 0, 0, 0, None, None, None, None)
+got.clear(); pc_events._front[0] = None
+pc_events.on_foreground(None, 3, w, 0, 0, 0, 0); pc_events.on_foreground(None, 3, w, 0, 0, 0, 0)
+assert [(k, d["exe"].lower().startswith("python")) for k, d in wait_for(1)] == [("foreground", True)]  # once, by program
+ctypes.windll.user32.DestroyWindow(w)
+hook = pc_events.foreground_hook()
+assert hook and ctypes.windll.user32.UnhookWinEvent(ctypes.c_void_p(hook))
+with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as t6:
+    real_rem, settings.REMINDERS = settings.REMINDERS, Path(t6, "reminders.json")
+    later = datetime.datetime.now() + datetime.timedelta(days=2)
+    settings.REMINDERS.write_text(json.dumps([{"at": f"{later:%Y-%m-%d %H:%M}", "text": "far off"}]), encoding="utf-8")
+    assert memory.next_due() == later.replace(second=0, microsecond=0)
+    shown = []
+    fake = types.SimpleNamespace(tray=types.SimpleNamespace(notify=lambda title, text: shown.append(text)))
+    real_check, lucky.REMIND_CHECK = lucky.REMIND_CHECK, 3600  # so only an event can wake it
+    loop = threading.Thread(target=lucky.Lucky.remind_loop, args=(fake,), daemon=True)
+    loop.start(); time.sleep(0.3)
+    def add_due(text):
+        items = json.loads(settings.REMINDERS.read_text(encoding="utf-8"))
+        settings.REMINDERS.write_text(json.dumps(items + [{"at": f"{datetime.datetime.now():%Y-%m-%d %H:%M}", "text": text}]), encoding="utf-8")
+    for text, kind in [("set just now", "reminder_set"), ("missed while asleep", "resume"), ("clock moved", "time_change")]:
+        add_due(text); bus.publish(kind)
+        t = time.time()
+        while text not in shown and time.time() - t < 3:
+            time.sleep(0.01)
+        assert text in shown, (kind, shown)
+    assert "far off" not in shown and memory.next_due() == later.replace(second=0, microsecond=0)
+    good = settings.REMINDERS.read_text(encoding="utf-8")
+    settings.REMINDERS.write_text('[{"at": "not a time", "text": "x"}]', encoding="utf-8")  # broken by hand
+    bus.publish("reminder_set"); time.sleep(0.5)
+    assert loop.is_alive()  # it says so in the log and carries on
+    settings.REMINDERS.write_text(good, encoding="utf-8")
+    fake.tray = None; bus.publish("reminder_set"); loop.join(3)
+    assert not loop.is_alive()  # ended before the real reminders file is back
+    lucky.REMIND_CHECK, settings.REMINDERS = real_check, real_rem
+got.clear()
+for kind in ["startup", "foreground", "fullscreen", "memory_low", "memory_ok", "files_changed", "index_started",
+             "index_finished", "reminder_due", "model_busy", "model_idle", "shutdown"]:
+    bus.publish(kind)
+assert len(wait_for(12)) == 12  # every kind delivered, and none of them asked the model
+bus.unsubscribe("*", broken); bus.unsubscribe("*", took)
+urllib.request.urlopen = real_urlopen
 
 for name, before in OURS.items():  # (see OURS at the top)
     assert set(vars(sys.modules[name])) <= before, (name, set(vars(sys.modules[name])) - before)

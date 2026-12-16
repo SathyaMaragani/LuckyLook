@@ -25,6 +25,8 @@ import zipfile
 from ctypes import wintypes
 from pathlib import Path
 
+import events
+
 try:
     from pypdf import PdfReader
     logging.getLogger("pypdf").setLevel(logging.ERROR)
@@ -375,9 +377,13 @@ def update(paths, log=print):
 def embed(texts):
     """Embeddings (unit-length lists of floats) for these texts, from EMBED_MODEL."""
     body = json.dumps({"model": EMBED_MODEL, "input": texts, "truncate": True}).encode()
-    with urllib.request.urlopen(urllib.request.Request(OLLAMA_EMBED, body, {"Content-Type": "application/json"}),
-                                timeout=600) as r:
-        return json.load(r)["embeddings"]
+    events.publish("model_busy", what="meaning")
+    try:
+        with urllib.request.urlopen(urllib.request.Request(OLLAMA_EMBED, body, {"Content-Type": "application/json"}),
+                                    timeout=600) as r:
+            return json.load(r)["embeddings"]
+    finally:
+        events.publish("model_idle", what="meaning")
 
 
 def embed_some(n=256):
@@ -426,7 +432,11 @@ def describe_some(look, n=3):
         try:  # only where a full pass would read text: not app/system/private folders, not cloud-only files
             if live(path) and not private(path) and not os.stat(path).st_file_attributes & CLOUD_ATTRS:
                 looked += 1
-                text = look(path, DESCRIBE).strip()
+                events.publish("model_busy", what="pictures")
+                try:
+                    text = look(path, DESCRIBE).strip()
+                finally:
+                    events.publish("model_idle", what="pictures")
         except urllib.error.HTTPError:  # Ollama couldn't take this picture: skip it from now on
             pass
         except urllib.error.URLError:  # Ollama not running: try again later

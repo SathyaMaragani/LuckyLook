@@ -13,6 +13,7 @@ import urllib.request
 
 import execution
 import permissions
+import events
 import router
 import registry
 import settings
@@ -91,62 +92,66 @@ def ask(question, history=(), on_text=lambda s: print(s, end="", flush=True), on
         said = router.run(hit, on_tool, on_result)
         on_text(said)
         return said
-    system = system_prompt() + (SPOKEN if spoken else "")
-    messages = [{"role": "system", "content": system}, *history, {"role": "user", "content": question}]
-    content, retried, acted, nudged = "", False, False, False
-    for _ in range(settings.MAX_STEPS):
-        body = json.dumps({"model": settings.MODEL, "messages": messages, "tools": registry.SCHEMAS, "think": settings.THINK,
-                           "options": {"num_ctx": settings.NUM_CTX}}).encode()
-        req = urllib.request.Request(settings.OLLAMA, body, {"Content-Type": "application/json"})
-        content, thinking, calls, error = "", "", [], ""
-        try:
-            with urllib.request.urlopen(req, timeout=600) as r:
-                for line in r:
-                    if stop and stop.is_set():
-                        raise Stopped()
-                    chunk = json.loads(line)
-                    error = chunk.get("error", "")
-                    if error:
-                        break
-                    msg = chunk.get("message", {})
-                    thinking += msg.get("thinking") or ""
-                    if msg.get("content"):
-                        content += msg["content"]
-                        on_text(msg["content"])
-                    calls += msg.get("tool_calls") or []
-        except urllib.error.URLError as e:
-            raise RuntimeError(f"Can't reach Ollama at {settings.OLLAMA}. Is it running? ({e.reason})")
-        if (error or not (calls or content.strip())) and not retried:
-            # now and then the model stops with neither an answer nor a tool call, or writes a tool call Ollama
-            # can't read ("XML syntax error"): ask once more
-            retried = True
-            continue
-        if error:
-            raise RuntimeError(error)
-        # thinking must go back in the history, or thinking models answer only inside their thinking next turn
-        messages.append({"role": "assistant", "content": content, "thinking": thinking,
-                         **({"tool_calls": calls} if calls else {})})
-        if not calls and not acted and not nudged and re.search(PROMISE, content):
-            # it said it would ("Opening YouTube now!", "I'll send that") but called nothing: once, have it do it
-            nudged = True
-            messages.append({"role": "user", "content": "You haven't done it: no tool was called. If this needs a "
-                             "tool, call it now. If it doesn't, give your answer again."})
-            continue
-        if not calls:
-            return NOTE.sub("", content)  # notes it copied from earlier answers ("⟨done: call⟩") aren't true now
-        acted = True
-        for call in calls:
-            fn = call["function"]
-            args = fn.get("arguments") or {}
-            if isinstance(args, str):
-                args = json.loads(args or "{}")
-            if stop and stop.is_set():
-                raise Stopped()
-            on_tool(fn["name"], args)
-            out = execution.run_tool(fn["name"], args)
-            on_result(fn["name"], out)
-            messages.append({"role": "tool", "tool_name": fn["name"], "content": out})
-    return content + "\n(stopped: too many steps)"
+    events.publish("model_busy", what="chat")  # (a routed command never gets here: the model stays idle)
+    try:
+        system = system_prompt() + (SPOKEN if spoken else "")
+        messages = [{"role": "system", "content": system}, *history, {"role": "user", "content": question}]
+        content, retried, acted, nudged = "", False, False, False
+        for _ in range(settings.MAX_STEPS):
+            body = json.dumps({"model": settings.MODEL, "messages": messages, "tools": registry.SCHEMAS, "think": settings.THINK,
+                               "options": {"num_ctx": settings.NUM_CTX}}).encode()
+            req = urllib.request.Request(settings.OLLAMA, body, {"Content-Type": "application/json"})
+            content, thinking, calls, error = "", "", [], ""
+            try:
+                with urllib.request.urlopen(req, timeout=600) as r:
+                    for line in r:
+                        if stop and stop.is_set():
+                            raise Stopped()
+                        chunk = json.loads(line)
+                        error = chunk.get("error", "")
+                        if error:
+                            break
+                        msg = chunk.get("message", {})
+                        thinking += msg.get("thinking") or ""
+                        if msg.get("content"):
+                            content += msg["content"]
+                            on_text(msg["content"])
+                        calls += msg.get("tool_calls") or []
+            except urllib.error.URLError as e:
+                raise RuntimeError(f"Can't reach Ollama at {settings.OLLAMA}. Is it running? ({e.reason})")
+            if (error or not (calls or content.strip())) and not retried:
+                # now and then the model stops with neither an answer nor a tool call, or writes a tool call Ollama
+                # can't read ("XML syntax error"): ask once more
+                retried = True
+                continue
+            if error:
+                raise RuntimeError(error)
+            # thinking must go back in the history, or thinking models answer only inside their thinking next turn
+            messages.append({"role": "assistant", "content": content, "thinking": thinking,
+                             **({"tool_calls": calls} if calls else {})})
+            if not calls and not acted and not nudged and re.search(PROMISE, content):
+                # it said it would ("Opening YouTube now!", "I'll send that") but called nothing: once, have it do it
+                nudged = True
+                messages.append({"role": "user", "content": "You haven't done it: no tool was called. If this needs a "
+                                 "tool, call it now. If it doesn't, give your answer again."})
+                continue
+            if not calls:
+                return NOTE.sub("", content)  # notes it copied from earlier answers ("⟨done: call⟩") aren't true now
+            acted = True
+            for call in calls:
+                fn = call["function"]
+                args = fn.get("arguments") or {}
+                if isinstance(args, str):
+                    args = json.loads(args or "{}")
+                if stop and stop.is_set():
+                    raise Stopped()
+                on_tool(fn["name"], args)
+                out = execution.run_tool(fn["name"], args)
+                on_result(fn["name"], out)
+                messages.append({"role": "tool", "tool_name": fn["name"], "content": out})
+        return content + "\n(stopped: too many steps)"
+    finally:
+        events.publish("model_idle", what="chat")
 
 
 if __name__ == "__main__":

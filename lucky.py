@@ -5,6 +5,7 @@ Run:  pythonw lucky.py          (no console window; errors go to lucky.log)
       pythonw lucky.py --app    (opens the app window; starts LuckyLook first if it isn't running)
 """
 import base64
+import datetime
 import ctypes
 import html
 import json
@@ -59,7 +60,9 @@ os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
 import webview  # noqa: E402
 
 import agent  # noqa: E402
+import events  # noqa: E402
 import memory  # noqa: E402
+import pc_events  # noqa: E402
 import permissions  # noqa: E402
 import settings  # noqa: E402
 import tools_actions  # noqa: E402
@@ -80,6 +83,7 @@ REINDEX_HOURS = 6  # a full pass of all drives this often (and from the tray men
 LIVE = False  # True: also watch for changes, so a file you save, rename or delete shows up within LIVE_SECONDS.
 LIVE_SECONDS = 5  # Costs a little CPU all the time, noticeable on battery.
 IDLE_MINUTES = 2  # pictures get described (graphics card busy) only after this long without mouse or keyboard
+REMIND_CHECK = 300  # seconds: reminders also checked this often, in case the PC slept without Windows saying so
 KEEP_HISTORY = 12  # messages of earlier conversation sent along with each question
 APPROVAL_SECONDS = 300  # an Allow/Deny card left unanswered this long counts as Deny
 WIDGET = True  # tab hanging off the top of the screen: hover pulls it down, click opens the popup (/widget hides it)
@@ -483,8 +487,9 @@ class Lucky:
             w.events.loaded.wait(20)  # its native window and page exist from here on
         dress(self.popup)
         dress(self.tab, private=False)
-        for loop in (self.hotkey_loop, self.pump, self.remind_loop, self.tab_loop, self.frost_loop):
+        for loop in (self.hotkey_loop, self.pump, self.tab_loop, self.frost_loop):
             threading.Thread(target=loop, daemon=True).start()
+        events.publish("startup")
         if "--app" in sys.argv:
             self.q.put(("app", None))
         if self.prefs["wake"]:
@@ -509,6 +514,11 @@ class Lucky:
         threading.Thread(target=self.index_loop, daemon=True).start()
         self.tray = Tray(self.q)
         self.tray.ticked = lambda kind: kind == "wake" and self.prefs["wake"]
+        threading.Thread(target=self.remind_loop, daemon=True).start()  # (it needs the tray, for notifications)
+        pc_events.register(self.tray.hwnd)  # power, battery, display: Windows tells this window
+        if not pc_events.foreground_hook():  # the app in front: on this thread, which pumps messages
+            print("foreground events: Windows refused the hook", flush=True)
+        pc_events.watch_memory()
         msg = wintypes.MSG()
         while u32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
             if msg.message == WM_HOTKEY:
@@ -532,8 +542,10 @@ class Lucky:
                 self.reindex.clear()
                 meaning = pictures = True
                 next_full = time.time() + REINDEX_HOURS * 3600
+                events.publish("index_started")
                 try:
                     indexer.index(log=lambda m: self.q.put(("status", m)))
+                    events.publish("index_finished")
                 except Exception as e:  # e.g. indexer.py is running by hand right now
                     print(f"index error: {e}", flush=True)  # lands in lucky.log
                     self.q.put(("status", f"index error: {e} (retrying in 10 min)"))
@@ -546,6 +558,7 @@ class Lucky:
                     next_full = 0
                     continue
                 if paths:
+                    events.publish("files_changed", count=len(paths))  # how many only, never which
                     try:
                         indexer.update(paths, log=lambda m: None)
                         meaning = pictures = True
@@ -599,12 +612,25 @@ class Lucky:
                 print(f"{kind}: {e!r}", flush=True)
 
     def remind_loop(self):
-        """Every 15 s: reminders that are due (remind_me) pop up as notifications."""
-        while True:
-            time.sleep(15)
-            if self.tray:
+        """Reminders (remind_me) pop up as notifications when due. Sleeps until the next one, woken early when one is
+        set, the PC wakes up or the clock changes (a wait doesn't count time the PC spent asleep)."""
+        wake = threading.Event()
+        for kind in ("reminder_set", "resume", "time_change"):
+            events.subscribe(kind, lambda k, d: wake.set())
+        while self.tray:  # (the self-check ends its loop by taking the tray away)
+            wake.clear()  # (before looking: a reminder set from here on wakes the wait below)
+            wait = REMIND_CHECK
+            try:
                 for text in memory.due_reminders():
                     self.tray.notify("LuckyLook reminder", text)
+                    events.publish("reminder_due", text=text)
+                due = memory.next_due()
+                if due:
+                    wait = (due - datetime.datetime.now()).total_seconds() + 0.5
+            except Exception as e:  # e.g. reminders.json edited by hand and broken: try again later
+                print(f"reminders: {e!r}", flush=True)
+            # ponytail: also every REMIND_CHECK s, for PCs that sleep without Windows saying so (Modern Standby)
+            wake.wait(min(max(wait, 0.5), REMIND_CHECK))
 
     def tab_loop(self):
         """Every second: while a full-screen app (video, game, slides) is in front, or after /widget, the tab goes
@@ -613,6 +639,9 @@ class Lucky:
         while True:
             ctypes.windll.shell32.SHQueryUserNotificationState(ctypes.byref(state))
             self.fullscreen = state.value in (2, 3, 4)  # full-screen app, full-screen game, presentation
+            if self.fullscreen != getattr(self, "_fullscreen_told", None):
+                self._fullscreen_told = self.fullscreen
+                events.publish("fullscreen", on=self.fullscreen)
             gone = not self.widget_on or self.fullscreen
             if gone != self.tab_gone or self.tab_at is None:
                 self.tab_gone = gone
@@ -923,6 +952,7 @@ class Lucky:
     # --- tray menu ---
 
     def quit(self):
+        events.publish("shutdown", why="quit")
         if self.tray:
             self.tray.remove()  # else a dead icon lingers in the tray until the mouse passes over it
         for w in list(webview.windows):
@@ -1283,6 +1313,8 @@ class Tray:
             self.add()
         elif msg in (OPEN_APP, TOGGLE):  # LuckyLook started a second time (Start menu, startup)
             self.q.put(("app" if msg == OPEN_APP else "toggle", None))
+        elif pc_events.message(msg, wparam, lparam) and msg == pc_events.WM_POWERBROADCAST:
+            return 1  # (TRUE: power broadcasts want it)
         return u32.DefWindowProcW(hwnd, msg, wparam, lparam)
 
     def items(self):
