@@ -9,7 +9,8 @@ Imports point one way only, from the top of this list down. Nothing imports `luc
 | File | What it is | Concern (Master Spec) |
 |---|---|---|
 | `lucky.py` | The popup, the tab, the app window, the tray, Allow cards, voice turns; background loops (index, reminders, the tab) | User interface, background services |
-| `agent.py` | The system prompt and the conversation loop with the model | AI orchestration |
+| `agent.py` | The system prompt and the conversation loop with the model; first asks `router.py` | AI orchestration |
+| `router.py` | Plain, unambiguous commands ("mute", "open Downloads", "timer for 10 minutes") matched exactly and run without the model, through `execution.run_tool` like a model's tool call. Anything else returns `None`: the model's job | Intent routing |
 | `execution.py` | `run_tool`: the **only** path from the model's words to a tool. It checks arguments, private paths and the Online switch, records each Allow card, and returns a typed `Result` | Tool execution |
 | `registry.py` | `FUNCS` (the tools the model can call), their schemas (from each function's signature and docstring), `typed` and `bad_args` | Tool registration, argument validation |
 | `permissions.py` | `RISK` (read, online, local, act for every tool), `CONFIRM` (the Allow/Deny hook), the outcomes `NO`, `REFUSED`, `Failed`, `OFFLINE` | Permission management |
@@ -29,7 +30,6 @@ Imports point one way only, from the top of this list down. Nothing imports `luc
 - File actions check the disk afterwards: a written file is read back, a moved item must be at its new place.
 - `run_tool` turns that into the status `failed`.
 
-**Intent routing** (answering simple commands without the model) arrives in Phase 3 of v1.8.
 
 ## Rules that keep this safe
 

@@ -1,0 +1,181 @@
+"""Intent routing: short, unambiguous commands ("mute", "volume 40", "open Downloads", "timer for 10 minutes") are
+done straight away, without asking the model: a second instead of several. Anything else, anything with more to it
+("volume 40 and open Chrome"), or anything that could mean two things goes to the model as before.
+
+A routed command runs through execution.run_tool like a model's tool call, so it gets the same argument checks,
+private-folder refusals, Allow cards and audit record."""
+import datetime
+import json
+import os
+import re
+import time
+import winreg
+from pathlib import Path
+
+import execution
+import tools_local
+
+APPS_SECONDS = 600  # the Start menu's app list is read again after this long
+_apps = (0.0, [])
+
+POLITE = re.compile(r"^(hey |hi |ok |okay )?(lucky[, ]+)?(please |can you |could you |would you )?|( please| for me| now)?[.!?]*$")
+SHELL_FOLDERS = {"desktop": "Desktop", "documents": "Personal", "downloads": "{374DE290-123F-4565-9164-39C4925E467B}",
+                 "pictures": "My Pictures", "music": "My Music", "videos": "My Video"}
+UNITS = {"minute": 1, "minutes": 1, "min": 1, "mins": 1, "hour": 60, "hours": 60, "hr": 60, "hrs": 60}
+NUMBER = r"(\d{1,3})"
+
+
+def clean(question):
+    q = " ".join(question.lower().replace("’", "'").split())
+    return POLITE.sub("", q).strip()
+
+
+def start_apps():
+    """{lower-case name: name} of the Start menu's apps, kept for APPS_SECONDS."""
+    global _apps
+    if time.time() - _apps[0] > APPS_SECONDS:
+        found = json.loads(tools_local.powershell("Get-StartApps | Select-Object Name | ConvertTo-Json -Compress") or "[]")
+        found = [found] if isinstance(found, dict) else found
+        _apps = (time.time(), [a["Name"] for a in found])
+    return {n.lower(): n for n in _apps[1]}
+
+
+def folder(name):
+    """Where Windows really keeps the user's Desktop, Documents, Downloads... (they can be moved to another drive)."""
+    try:
+        with winreg.OpenKey(winreg.HKEY_CURRENT_USER, r"Software\Microsoft\Windows\CurrentVersion\Explorer\User Shell Folders") as k:
+            return Path(os.path.expandvars(winreg.QueryValueEx(k, SHELL_FOLDERS[name])[0]))
+    except OSError:
+        return Path.home() / name.capitalize()
+
+
+def app_named(said):
+    """The one Start menu app the user means: the exact name, else the only app with all those words. None if unsure."""
+    apps = start_apps()
+    if said in apps:
+        return apps[said]
+    words = said.split()
+    hits = [n for low, n in apps.items() if all(re.search(rf"\b{re.escape(w)}\b", low) for w in words)]
+    return hits[0] if len(hits) == 1 else None
+
+
+def timespan(n, unit):
+    base = "hour" if unit.startswith("h") else "minute"
+    return int(n) * UNITS[base], f"{n} {base}{'' if n == '1' else 's'}"
+
+
+def at_time(minutes):
+    t = datetime.datetime.now() + datetime.timedelta(minutes=minutes)
+    t += datetime.timedelta(seconds=59)  # round up: a 1-minute timer never rings early
+    return f"{t:%Y-%m-%d %H:%M}"
+
+
+def clock(h, m, ampm):
+    """The next time it's h:m (today, or tomorrow if that's passed), "YYYY-MM-DD HH:MM"; None if it isn't a time."""
+    h, m = int(h), int(m or 0)
+    if ampm:
+        if not 1 <= h <= 12:
+            return None
+        h = h % 12 + (12 if ampm == "pm" else 0)
+    elif h > 23:
+        return None
+    if m > 59:
+        return None
+    now = datetime.datetime.now()
+    t = now.replace(hour=h, minute=m, second=0, microsecond=0)
+    if t <= now:
+        if not ampm and h <= 12:
+            return None  # "at 5" when it's 6 pm: 5 am tomorrow or 5 pm? Let the model ask
+        t += datetime.timedelta(days=1)
+    return f"{t:%Y-%m-%d %H:%M}"
+
+
+def route(question):
+    """(tool, args, what to say if it works) for a command that needs no thinking, else None."""
+    q = clean(question)
+    m = re.fullmatch(rf"(set |turn |change )?(the )?volume (to |at )?{NUMBER}( ?%| percent)?", q) or \
+        re.fullmatch(rf"(set |turn )?(the )?volume (up |down )?to {NUMBER}( ?%| percent)?", q)
+    if m and int(m[4]) <= 100:  # (the level is group 4 in both)
+        n = int(m[4])
+        return "pc_controls", {"volume": n}, f"Volume {n}%."
+    if q in ("mute", "mute it", "mute the sound", "mute the volume", "mute the pc", "mute sound", "mute audio"):
+        return "pc_controls", {"mute": "on"}, "Muted."
+    if q in ("unmute", "unmute it", "unmute the sound", "unmute the volume", "unmute the pc", "unmute sound", "unmute audio"):
+        return "pc_controls", {"mute": "off"}, "Sound on."
+    m = re.fullmatch(rf"(set |turn |change )?(the )?(screen )?brightness (to |at )?{NUMBER}( ?%| percent)?", q)
+    if m and int(m[5]) <= 100:
+        return "pc_controls", {"brightness": int(m[5])}, f"Brightness {m[5]}%."
+    if re.fullmatch(r"(pause|resume|play|unpause)( the (music|song|video|media)| music| media)?|play pause|play/pause", q):
+        return "pc_controls", {"media": "play_pause"}, "Done."
+    if re.fullmatch(r"(next|skip)( (the |this )?(song|track|video))?|skip it|play the next (song|track)", q):
+        return "pc_controls", {"media": "next"}, "Next."
+    if re.fullmatch(r"previous( (song|track|video))?|(last|go back a|back a) (song|track)|play the previous (song|track)", q):
+        return "pc_controls", {"media": "previous"}, "Previous."
+
+    m = re.fullmatch(rf"(set )?(a |an )?(timer|alarm) (for )?{NUMBER} ?(minutes?|mins?|hours?|hrs?)|"
+                     rf"{NUMBER} ?(minute|min|hour|hr) (timer|alarm)( please)?", q)
+    if m:
+        minutes, what = timespan(*((m[5], m[6]) if m[5] else (m[7], m[8])))
+        if 1 <= minutes <= 24 * 60:
+            return "remind_me", {"at": at_time(minutes), "text": f"Timer: {what} is up"}, f"Timer set for {what}."
+    m = re.fullmatch(rf"remind me (to |about )?(.+?) in {NUMBER} ?(minutes?|mins?|hours?|hrs?)|"
+                     rf"remind me in {NUMBER} ?(minutes?|mins?|hours?|hrs?) (to |about )?(.+)", q)
+    if m:
+        text, n, unit = (m[2], m[3], m[4]) if m[2] else (m[8], m[5], m[6])
+        minutes, what = timespan(n, unit)
+        if 1 <= minutes <= 7 * 24 * 60 and len(text) >= 2:
+            return "remind_me", {"at": at_time(minutes), "text": text[0].upper() + text[1:]}, f"I'll remind you in {what}."
+    m = re.fullmatch(r"remind me (to |about )?(.+?) at (\d{1,2})(?::(\d{2}))? ?(am|pm|a\.m\.|p\.m\.)?|"
+                     r"remind me at (\d{1,2})(?::(\d{2}))? ?(am|pm|a\.m\.|p\.m\.)? (to |about )?(.+)", q)
+    if m:
+        text, h, mm, ampm = (m[2], m[3], m[4], m[5]) if m[2] else (m[10], m[6], m[7], m[8])
+        at = clock(h, mm, (ampm or "").replace(".", "") or None)
+        if at and len(text) >= 2:
+            return "remind_me", {"at": at, "text": text[0].upper() + text[1:]}, f"I'll remind you at {at[11:]}."
+
+    if re.fullmatch(r"(how much )?(free |disk |storage )*space( do i have| is there| is left| left| free)*"
+                    r"( on (my |the )?(pc|computer|laptop|drives?|disks?))?|(show |check )?(my )?(disk|storage) space", q):
+        return "system_info", {"kind": "disk"}, None
+    if re.fullmatch(r"(what are |show |show me )?(my |the )?(pc|computer|laptop|system) (specs|specifications|info|details)", q):
+        return "system_info", {"kind": "machine"}, None
+
+    m = re.fullmatch(r"(find|search for|look for) (the |a |my )?(files?|folders?) (named|called) (.+)", q)
+    if m and len(m[5]) >= 2:
+        name = m[5].strip("'\" ")
+        if m[3].startswith("folder"):
+            return "find_folders", {"name": name}, None
+        return "find_files", {"name": name}, None
+
+    m = re.fullmatch(r"(open|show|show me) (my |the )?(\w+)( folder)?", q)
+    if m and m[3] in SHELL_FOLDERS and folder(m[3]).is_dir():
+        return "open_item", {"path": str(folder(m[3]))}, f"Opened {m[3].capitalize()}."
+    m = re.fullmatch(r"(?i)(open|show|show me) ([a-z]:\\[^?!*\"<>|]*?)[.!]*", question.strip())
+    if m and os.path.isdir(m[2]):
+        return "open_item", {"path": m[2]}, f"Opened {m[2]}."
+    m = re.fullmatch(r"(open|start|launch|run) (the )?(app |application |program )?(.+?)( app)?", q)
+    if m and not re.search(r"\b(my|file|folder|website|site|page|video|song|\.com)\b|[\\/.]", m[4]):
+        name = app_named(m[4])
+        if name:
+            return "open_app", {"name": name}, f"Started {name}."
+    return None
+
+
+REPLIES = {  # what to say when it didn't go through, in place of the tool's note to the model
+    "denied": "Okay, I didn't.",
+    "refused": "You've put that folder off limits for me, so I can't look in it.",
+}
+
+
+def run(hit, on_tool=lambda n, a: None, on_result=lambda n, out: None):
+    """Does a route() hit through execution.run_tool. Returns what to tell the user."""
+    name, args, said = hit
+    on_tool(name, args)
+    out = execution.run_tool(name, args)
+    on_result(name, out)
+    if out.status in REPLIES:
+        return REPLIES[out.status]
+    if out.status in ("failed", "error", "not done", "offline"):
+        return f"That didn't work: {out.removeprefix('error: ')}"
+    if name == "remind_me" and not out.startswith("set for"):
+        return out  # e.g. the time had just passed
+    return said or str(out)

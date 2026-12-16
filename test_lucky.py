@@ -26,6 +26,7 @@ import execution  # noqa: E402
 import memory  # noqa: E402
 import permissions  # noqa: E402
 import registry  # noqa: E402
+import router  # noqa: E402
 import settings  # noqa: E402
 import tools_actions  # noqa: E402
 import tools_chat  # noqa: E402
@@ -807,6 +808,51 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as t3:  # Windows m
         assert not errors and con.execute("pragma user_version").fetchone()[0] == 2, errors
         assert con.execute("select count(*) from paths where paths match '\"resume\"'").fetchone()[0] == 20000
     indexer.DB = real_db
+# ---- v1.8: plain commands skip the model, through the same checks, Allow cards and audit ----
+router._apps = (time.time() + 3600, ["Notepad", "Notepad++", "Google Chrome", "Calculator", "Blender 4.2", "Blender 5.2"])
+for q, want in [("Set the volume to 40%", ("pc_controls", {"volume": 40})), ("Hey Lucky, mute please", ("pc_controls", {"mute": "on"})),
+                ("unmute", ("pc_controls", {"mute": "off"})), ("brightness 70", ("pc_controls", {"brightness": 70})),
+                ("pause the music", ("pc_controls", {"media": "play_pause"})), ("next song", ("pc_controls", {"media": "next"})),
+                ("how much free space do I have?", ("system_info", {"kind": "disk"})), ("what are my pc specs", ("system_info", {"kind": "machine"})),
+                ("find files named resume", ("find_files", {"name": "resume"})), ("find folders called projects", ("find_folders", {"name": "projects"})),
+                ("open notepad", ("open_app", {"name": "Notepad"})), ("open chrome", ("open_app", {"name": "Google Chrome"})),
+                ("start calculator", ("open_app", {"name": "Calculator"}))]:
+    assert router.route(q)[:2] == want, (q, router.route(q))
+for q in ["volume 101", "volume 40 and open chrome", "what is the volume?", "open my resume", "open youtube.com", "play shape of you",
+          "launch blender", "open notepad and type hello", "mute in 5 minutes", "last", "set a timer for 30 seconds", "remind me",
+          "find my resume", "open the file called x", "brightness", "delete my downloads", "open microsoft"]:
+    assert router.route(q) is None, (q, router.route(q))  # ambiguous or more than one thing: the model's job
+assert router.route("5 minute timer")[1]["text"] == "Timer: 5 minutes is up"
+assert router.route("remind me to call mom in 20 minutes")[1]["text"] == "Call mom"
+at = datetime.datetime.strptime(router.route("set a timer for 10 minutes")[1]["at"], "%Y-%m-%d %H:%M")
+assert datetime.timedelta(minutes=10) <= at - datetime.datetime.now().replace(second=0, microsecond=0) <= datetime.timedelta(minutes=11)
+assert router.clock("25", None, None) is None and router.clock("13", "61", None) is None
+with tempfile.TemporaryDirectory() as t4:
+    real_urlopen = urllib.request.urlopen
+    urllib.request.urlopen = lambda *a, **k: (_ for _ in ()).throw(AssertionError("asked the model"))
+    real_start, os.startfile = os.startfile, lambda p: (_ for _ in ()).throw(AssertionError("opened while denied"))
+    real_audit, settings.AUDIT = settings.AUDIT, Path(t4, "audit.jsonl")
+    seen = []
+    assert agent.ask(f"open {t4}", on_text=seen.append, on_confirm=lambda text: False,
+                     on_result=lambda n, out: seen.append(out.status)) == "Okay, I didn't." and seen == ["denied", "Okay, I didn't."]
+    assert json.loads(settings.AUDIT.read_text().splitlines()[-1])["status"] == "denied"
+    os.startfile = lambda p: seen.append(("opened", p))
+    assert agent.ask(f"open {t4}", on_text=lambda s: None, on_confirm=lambda text: True) == f"Opened {t4}." and seen[-1] == ("opened", t4)
+    real_private, indexer.private = indexer.private, lambda p: p.endswith("Secret")
+    Path(t4, "Secret").mkdir()
+    assert agent.ask(f"open {Path(t4, 'Secret')}", on_text=lambda s: None, on_confirm=lambda text: True).startswith("You've put that folder off limits")
+    indexer.private = real_private
+    real_rem, settings.REMINDERS = settings.REMINDERS, Path(t4, "reminders.json")
+    assert agent.ask("set a timer for 10 minutes", on_text=lambda s: None) == "Timer set for 10 minutes."
+    assert json.loads(settings.REMINDERS.read_text())[0]["text"] == "Timer: 10 minutes is up"
+    settings.ROUTE = False  # switched off: even a plain command goes to the model
+    with contextlib.suppress(AssertionError):
+        agent.ask("mute", on_text=lambda s: None)
+        raise RuntimeError("didn't ask the model")
+    settings.ROUTE, settings.REMINDERS, settings.AUDIT, os.startfile = True, real_rem, real_audit, real_start
+    urllib.request.urlopen = real_urlopen
+router._apps = (0.0, [])
+
 for name, before in OURS.items():  # (see OURS at the top)
     assert set(vars(sys.modules[name])) <= before, (name, set(vars(sys.modules[name])) - before)
 print("ok")

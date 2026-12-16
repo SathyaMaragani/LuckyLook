@@ -1,6 +1,6 @@
 """LuckyLook's performance baseline: run it before and after a change, compare the two JSON files.
 
-    .venv\\Scripts\\python benchmarks\\baseline.py [--walk] [--tests] [--model] [--popup]
+    .venv\\Scripts\\python benchmarks\\baseline.py [--walk] [--tests] [--model] [--popup] [--commands]
 
 Read-only: it changes nothing in the index or settings. It records timings and counts only, never paths or file
 names, so the results are safe to share. Start LuckyLook (and Ollama, for --model) first.
@@ -9,6 +9,8 @@ names, so the results are safe to share. Start LuckyLook (and Ollama, for --mode
   --tests  how long the self-check takes
   --model  time to the first word, and to the whole answer, for one fixed question (cold, then warm)
   --popup  how fast the popup opens (it opens and closes once on your screen)
+  --commands  plain commands answered by router.py vs. by the model, with the model unloaded (cold) and loaded
+           (warm). Reminders and audit lines go to a temporary folder; any Allow card is answered Deny
 """
 import ctypes
 import json
@@ -17,7 +19,9 @@ import platform
 import statistics
 import subprocess
 import sys
+import tempfile
 import time
+import urllib.request
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent.parent
@@ -114,6 +118,37 @@ def model():
     return out
 
 
+COMMANDS = ["how much disk space", "what are my pc specs", "find files named resume", "set a timer for 10 minutes"]
+
+
+def unload_model():
+    body = json.dumps({"model": settings.MODEL, "keep_alive": 0}).encode()
+    urllib.request.urlopen(urllib.request.Request(settings.OLLAMA.replace("/api/chat", "/api/generate"), body,
+                                                  {"Content-Type": "application/json"}), timeout=60).read()
+    time.sleep(2)
+
+
+def commands():
+    """Seconds per plain command: routed, and through the model (cold = right after unloading it, warm = loaded)."""
+    tmp = Path(tempfile.mkdtemp())
+    settings.REMINDERS, settings.AUDIT = tmp / "reminders.json", tmp / "audit.jsonl"
+    deny = dict(on_text=lambda s: None, on_confirm=lambda text: False)
+
+    def timed(q, route):
+        settings.ROUTE = route
+        t = time.perf_counter()
+        agent.ask(q, **deny)
+        return round(time.perf_counter() - t, 3)
+    out = {}
+    for i, q in enumerate(COMMANDS):
+        unload_model()
+        row = {"routed_model_unloaded_s": timed(q, True), "model_cold_s": timed(q, False),
+               "model_warm_s": timed(q, False), "routed_model_loaded_s": timed(q, True)}
+        out[f"command{i + 1}"] = row
+    settings.ROUTE = True
+    return out
+
+
 def popup():
     """Posts LuckyLook's own "open the popup" message, times until the popup is visible, then closes it."""
     tray = u32.FindWindowW("LuckyLookTray", None)
@@ -156,6 +191,8 @@ def main():
         result["walk"] = walk()
     if "--model" in flags:
         result["model"] = model()
+    if "--commands" in flags:
+        result["commands"] = commands()
     if "--tests" in flags:
         result["self_check"] = tests()
     out = HERE / "benchmarks" / "results" / f"{time.strftime('%Y%m%d-%H%M')}-{result['git']}.json"

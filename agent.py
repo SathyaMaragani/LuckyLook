@@ -13,6 +13,7 @@ import urllib.request
 
 import execution
 import permissions
+import router
 import registry
 import settings
 
@@ -85,6 +86,11 @@ def ask(question, history=(), on_text=lambda s: print(s, end="", flush=True), on
     on_confirm(text) -> bool is asked before any action (open, move, delete). on_result(name, output) follows each
     tool. stop: a threading.Event; once set, ask raises Stopped (Ollama stops when the stream is dropped)."""
     permissions.CONFIRM = on_confirm
+    hit = settings.ROUTE and router.route(question)
+    if hit:  # a plain command ("mute", "open Downloads"): done straight away, through the same checks and Allow
+        said = router.run(hit, on_tool, on_result)
+        on_text(said)
+        return said
     system = system_prompt() + (SPOKEN if spoken else "")
     messages = [{"role": "system", "content": system}, *history, {"role": "user", "content": question}]
     content, retried, acted, nudged = "", False, False, False

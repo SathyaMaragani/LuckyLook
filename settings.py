@@ -70,6 +70,7 @@ ONLINE = True  # answers from the internet (weather, web_search, read_webpage, Y
 AUDIT = HERE / "audit.jsonl"  # one line per action: when, which tool, what was asked, the answer, how it went
 SEARCH = {"youtube": "https://www.youtube.com/results?search_query=", "google": "https://www.google.com/search?q=",
           "bing": "https://www.bing.com/search?q="}  # open_website searches these directly; other sites via Bing
+ROUTE = True  # short, clear commands ("mute", "open Downloads") skip the model (router.py); False: the model does all
 
 try:
     from local_settings import *  # noqa: F401,F403  your own settings, never uploaded
