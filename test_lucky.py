@@ -10,6 +10,7 @@ import re
 import shutil
 import sys
 import sqlite3
+import ctypes
 import tempfile
 import threading
 import time
@@ -27,6 +28,7 @@ import memory  # noqa: E402
 import permissions  # noqa: E402
 import registry  # noqa: E402
 import router  # noqa: E402
+import native  # noqa: E402
 import settings  # noqa: E402
 import tools_actions  # noqa: E402
 import tools_chat  # noqa: E402
@@ -822,6 +824,9 @@ for q in ["volume 101", "volume 40 and open chrome", "what is the volume?", "ope
           "launch blender", "open notepad and type hello", "mute in 5 minutes", "last", "set a timer for 30 seconds", "remind me",
           "find my resume", "open the file called x", "brightness", "delete my downloads", "open microsoft"]:
     assert router.route(q) is None, (q, router.route(q))  # ambiguous or more than one thing: the model's job
+earlier = [{"role": "user", "content": "find my invoices"}, {"role": "assistant", "content": "Here are the first 20."}]
+assert all(router.route(q, earlier) is None for q in ["next", "play", "pause", "skip", "previous"])  # about the answer
+assert router.route("next song", earlier)[:2] == ("pc_controls", {"media": "next"}) and router.route("next")[1] == {"media": "next"}
 assert router.route("5 minute timer")[1]["text"] == "Timer: 5 minutes is up"
 assert router.route("remind me to call mom in 20 minutes")[1]["text"] == "Call mom"
 at = datetime.datetime.strptime(router.route("set a timer for 10 minutes")[1]["at"], "%Y-%m-%d %H:%M")
@@ -852,6 +857,60 @@ with tempfile.TemporaryDirectory() as t4:
     settings.ROUTE, settings.REMINDERS, settings.AUDIT, os.startfile = True, real_rem, real_audit, real_start
     urllib.request.urlopen = real_urlopen
 router._apps = (0.0, [])
+
+# ---- v1.8: the native helper (an experiment, off by default) agrees with Python, and Python takes over if it breaks ----
+settings.NATIVE = False
+assert native.call("volume") is None  # off: never started
+if native.EXE.exists():
+    settings.NATIVE, native._core, native._failed = True, None, False
+    v = native.call("volume")
+    level, muted = ctypes.c_float(), ctypes.c_int()
+    sp = desktop.speakers()
+    desktop.com(sp, 9, ctypes.byref(level)); desktop.com(sp, 15, ctypes.byref(muted)); desktop.com(sp, 2)
+    assert v == {"volume": round(level.value * 100), "muted": bool(muted.value)}, v  # read only: nothing changed
+    names = {p[2].lower() for p in native.call("processes")}
+    assert "python.exe" in names or "pythonw.exe" in names
+    assert set(native.call("stats")) == {"cpu_pct", "memory_pct", "memory_total_gb", "on_ac", "battery_pct"}
+    assert native.call("volume_set", "300") is None and native.call("nope") is None  # refused, and it keeps running
+    assert native.core().proc.poll() is None
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as t5:
+        seen, got = set(), threading.Event()
+        def heard(e):
+            if e["event"] == "changed":
+                seen.update(e["paths"])
+                if any(x.endswith("naïve 日本.txt") for x in seen): got.set()
+        c = native.Core(heard)
+        real_private_list = indexer.PRIVATE
+        indexer.PRIVATE = [os.path.normcase(os.path.realpath(Path(t5, "Private")))]
+        Path(t5, "Private").mkdir()
+        try:
+            c.call("watch", str(Path(t5, "Private")))
+            raise RuntimeError("watched a private folder")
+        except native.NativeError:
+            pass
+        assert c.call("watch", t5) is True
+        time.sleep(0.5)  # its thread starts listening just after it answers (Python's Watcher: the same)
+        Path(t5, "Private", "diary.txt").write_text("x")
+        Path(t5, "sub").mkdir(); Path(t5, "sub", "a.txt").write_text("x"); Path(t5, "sub", "a.txt").rename(Path(t5, "sub", "naïve 日本.txt"))
+        assert got.wait(5), seen
+        assert not any("Private" in x for x in seen), seen  # not even its name
+        indexer.PRIVATE = real_private_list
+        assert {str(Path(t5, "sub")), str(Path(t5, "sub", "a.txt")), str(Path(t5, "sub", "naïve 日本.txt"))} <= seen, seen
+        try:
+            c.call("watch", str(Path(t5, "missing")))
+            raise RuntimeError("watched a missing folder")
+        except native.NativeError:
+            pass
+        c.close()
+        assert c.proc.wait(5) == 0  # its input closed: it ended by itself
+    native.core().proc.kill(); native.core().proc.wait()  # it died: Python again, at once, for the rest of the session
+    t = time.perf_counter()
+    assert native.call("volume") is None and native.core() is None and time.perf_counter() - t < 0.5
+    real_exe, native.EXE = native.EXE, Path(tempfile.gettempdir(), "no-such-lucky-core.exe")
+    native._core, native._failed = None, False
+    assert native.call("volume") is None and not native._failed  # not built: quietly Python
+    native.EXE = real_exe
+    settings.NATIVE, native._core, native._failed = False, None, False
 
 for name, before in OURS.items():  # (see OURS at the top)
     assert set(vars(sys.modules[name])) <= before, (name, set(vars(sys.modules[name])) - before)

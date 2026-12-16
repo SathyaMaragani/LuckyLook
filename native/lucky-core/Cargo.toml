@@ -1,0 +1,13 @@
+[package]
+name = "lucky-core"
+version = "0.1.0"
+edition = "2021"
+description = "LuckyLook's native helper (experiment): Windows events, processes, system stats, volume. No dependencies."
+
+[dependencies]
+
+[profile.release]
+opt-level = "s"
+lto = true
+panic = "abort"
+strip = true

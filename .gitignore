@@ -25,3 +25,6 @@ audit.jsonl
 
 # Benchmark results stay local (docs/v1.7-report.md has the summary)
 benchmarks/results/
+
+# The native helper experiment: built locally with cargo, never committed
+native/**/target/

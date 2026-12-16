@@ -10,6 +10,7 @@ Imports point one way only, from the top of this list down. Nothing imports `luc
 |---|---|---|
 | `lucky.py` | The popup, the tab, the app window, the tray, Allow cards, voice turns; background loops (index, reminders, the tab) | User interface, background services |
 | `agent.py` | The system prompt and the conversation loop with the model; first asks `router.py` | AI orchestration |
+| `native.py` | Talks to `native/lucky-core` (Rust; an experiment, off unless `NATIVE = True`): processes, system stats, volume, file changes, power and foreground events. When it's off, missing or broken, every caller uses Python. See [rust-evaluation.md](rust-evaluation.md) | Background services (experiment) |
 | `router.py` | Plain, unambiguous commands ("mute", "open Downloads", "timer for 10 minutes") matched exactly and run without the model, through `execution.run_tool` like a model's tool call. Anything else returns `None`: the model's job | Intent routing |
 | `execution.py` | `run_tool`: the **only** path from the model's words to a tool. It checks arguments, private paths and the Online switch, records each Allow card, and returns a typed `Result` | Tool execution |
 | `registry.py` | `FUNCS` (the tools the model can call), their schemas (from each function's signature and docstring), `typed` and `bad_args` | Tool registration, argument validation |

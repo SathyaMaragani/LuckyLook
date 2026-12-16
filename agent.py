@@ -86,7 +86,7 @@ def ask(question, history=(), on_text=lambda s: print(s, end="", flush=True), on
     on_confirm(text) -> bool is asked before any action (open, move, delete). on_result(name, output) follows each
     tool. stop: a threading.Event; once set, ask raises Stopped (Ollama stops when the stream is dropped)."""
     permissions.CONFIRM = on_confirm
-    hit = settings.ROUTE and router.route(question)
+    hit = settings.ROUTE and router.route(question, history)
     if hit:  # a plain command ("mute", "open Downloads"): done straight away, through the same checks and Allow
         said = router.run(hit, on_tool, on_result)
         on_text(said)

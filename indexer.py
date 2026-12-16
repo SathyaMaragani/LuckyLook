@@ -473,10 +473,10 @@ class Watcher:
                 if not got.value:
                     self.dropped = True
                     continue
-                offset = 0
+                raw, offset = ctypes.string_at(buf, got.value), 0  # just what arrived (buf.raw would copy all 1 MB)
                 while True:  # FILE_NOTIFY_INFORMATION records: next offset, action, name length, name
-                    step, _, size = struct.unpack_from("<III", buf, offset)
-                    path = os.path.join(root, buf.raw[offset + 12:offset + 12 + size].decode("utf-16-le"))
+                    step, _, size = struct.unpack_from("<III", raw, offset)
+                    path = os.path.join(root, raw[offset + 12:offset + 12 + size].decode("utf-16-le"))
                     if live(path):
                         self.paths.add(path)
                     if not step:

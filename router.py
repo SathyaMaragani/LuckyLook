@@ -90,9 +90,15 @@ def clock(h, m, ampm):
     return f"{t:%Y-%m-%d %H:%M}"
 
 
-def route(question):
-    """(tool, args, what to say if it works) for a command that needs no thinking, else None."""
+BARE = {"next", "skip", "skip it", "previous", "play", "pause", "resume", "unpause", "play pause", "play/pause"}
+
+
+def route(question, history=()):
+    """(tool, args, what to say if it works) for a command that needs no thinking, else None. history: the
+    conversation so far; a bare "next" or "play" in the middle of one may be about the answer, not the music."""
     q = clean(question)
+    if q in BARE and history:
+        return None
     m = re.fullmatch(rf"(set |turn |change )?(the )?volume (to |at )?{NUMBER}( ?%| percent)?", q) or \
         re.fullmatch(rf"(set |turn )?(the )?volume (up |down )?to {NUMBER}( ?%| percent)?", q)
     if m and int(m[4]) <= 100:  # (the level is group 4 in both)
