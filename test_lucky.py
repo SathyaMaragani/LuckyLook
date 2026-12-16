@@ -498,7 +498,8 @@ with tempfile.TemporaryDirectory() as td:
                                  encoding="utf-8")
     assert voice.people() == ["Yeshwanth", "Ravi Teja"]
     voice.HERE = real_here
-quiet = lambda s: (np.random.randn(int(16000 * s)) * 60).astype(np.int16)
+noise = np.random.default_rng(7)  # the same background noise every run
+quiet = lambda s: (noise.standard_normal(int(16000 * s)) * 60).astype(np.int16)
 loud = lambda s: (np.sin(np.arange(int(16000 * s)) / 5) * 8000).astype(np.int16)
 blocks = lambda a: (a[i:i + 1600] for i in range(0, len(a), 1600))
 heard = voice.until_silence(blocks(np.concatenate([quiet(1), loud(1.5), quiet(3)])))
@@ -516,19 +517,29 @@ if (voice.MODELS / "piper").exists():
     heard = v.transcribe(audio[np.linspace(0, len(audio) - 1, int(len(audio) * 16000 / rate)).astype(int)])
     assert {"drive", "free"} <= set(re.findall(r"\w+", heard.lower())), heard
     v.wake_on = True
+    whispered, real_transcribe = [], v.transcribe  # what Whisper made of each piece, to say where a failure was
+
+    def transcribe(audio):
+        t = time.time()
+        text = real_transcribe(audio)
+        whispered.append(f"{text!r} in {time.time() - t:.1f} s")
+        return text
+    v.transcribe = transcribe
     for said, expect in [(speech("Hey Lucky, what time is it?"), ["wake", "what time is it?"]),
                          (speech("Hello there, how are you?"), [])]:
-        events = []
+        events, whispered[:] = [], []
         for b in blocks(np.concatenate([quiet(1), said, quiet(2.5)])):
             v.blocks.put(b)
             time.sleep(0.1)
-        for _ in range(30):  # understanding it takes a few seconds, more on a busy PC
-            if len(events) >= len(expect) and events:
-                break
-            time.sleep(0.5)
-        time.sleep(1)
-        assert events == expect, events
-    v.wake_on = False
+        # Whisper takes ~3 s a piece on the CPU (twice for a wake), much longer while the PC is busy: wait for the
+        # answer itself rather than a fixed time
+        t = time.time()
+        while time.time() - t < 90 and (len(events) < len(expect) or not v.blocks.empty() or v.recording):
+            time.sleep(0.25)
+        time.sleep(1 if expect else 8)  # nothing more arrives (a false wake would need a Whisper pass)
+        assert events == expect, (events, whispered, f"waited {time.time() - t:.0f} s", v.blocks.qsize(), v.speaking.is_set(),
+                                  v.paused(), v.recording, [th.name for th in threading.enumerate()])
+    v.transcribe, v.wake_on = real_transcribe, False
 else:
     print("(voice models not downloaded: skipped the speech tests)")
 
@@ -648,22 +659,32 @@ agent.CONFIRM = real_confirm
 assert agent.run_tool("read_file", {"path": "x", "colour": "red"}).status == "error"  # an invented argument
 assert "needs path" in agent.run_tool("read_file", {}) and agent.run_tool("nope", {}).status == "error"
 assert agent.run_tool("list_dir", {"path": tempfile.gettempdir()}).status == "ok"
-# after Allow, an action that still didn't happen is "failed", never "allowed" (each way the actions say so)
-for said in ["you switched to another window, so nothing was sent", "the message is typed in Telegram, not sent",
-             "couldn't bring WhatsApp back to the front, so no call was made", "clicked it, but no call appeared: the call didn't start.",
-             "asked Chrome to close, but it's still running (2 of 9 processes)", "still running after 60 seconds, so it was stopped",
-             "couldn't delete it", "couldn't move the old file to the Recycle Bin, so nothing was written",
-             "couldn't move the old version to the Recycle Bin, so nothing was changed", "x already exists, so nothing was moved",
-             "Blender didn't open"]:
-    assert agent.FAILED.search(said), said
-assert not any(agent.FAILED.search(t) for t in ["sent to the Recycle Bin", "opened youtube.com (couldn't read YouTube's results, so "
-                                                 "they're shown instead of playing one)", "sent to Ravi", "created C:\\x"])
+# after Allow, an action that still didn't happen is "failed": the tool says so with a Failed outcome, and file
+# actions check the result on disk instead of assuming it
 real_bin, agent.to_recycle_bin = agent.to_recycle_bin, lambda p: True  # True: it failed
 agent.CONFIRM = lambda text: True
 with tempfile.TemporaryDirectory() as t2:
     Path(t2, "x.txt").write_text("x")
     r = agent.run_tool("recycle_item", {"path": str(Path(t2, "x.txt"))})
     assert r.status == "failed" and Path(t2, "x.txt").exists(), r
+    r = agent.run_tool("write_file", {"path": str(Path(t2, "x.txt")), "text": "new"})  # old one can't be binned
+    assert r.status == "failed" and Path(t2, "x.txt").read_text() == "x", r
+    real_move, agent.shutil.move = agent.shutil.move, lambda a, b: None  # a move that silently does nothing
+    r = agent.run_tool("move_item", {"path": str(Path(t2, "x.txt")), "to": str(Path(t2, "y.txt"))})
+    assert r.status == "failed" and "isn't there" in r, r
+    agent.shutil.move = real_move
+    r = agent.run_tool("move_item", {"path": str(Path(t2, "x.txt")), "to": str(Path(t2, "y.txt"))})
+    assert r.status == "allowed" and Path(t2, "y.txt").exists(), r
+    agent.to_recycle_bin = real_bin
+    r = agent.run_tool("write_file", {"path": str(Path(t2, "crlf.txt")), "text": "a\r\nb"})  # Windows line ends
+    assert r.status == "allowed" and Path(t2, "crlf.txt").read_bytes() == b"a\r\nb\r\n", (r, Path(t2, "crlf.txt").read_bytes())
+    agent.to_recycle_bin = lambda p: True
+    real_ps, agent.run_powershell = agent.run_powershell, lambda c, cwd, timeout: types.SimpleNamespace(
+        returncode=1, stdout="", stderr="boom")
+    r = agent.run_tool("run_command", {"command": "x"})
+    assert r.status == "failed" and r.startswith("exit code 1"), r
+    agent.run_powershell = real_ps
+assert str(agent.Failed("a")) == "a" and type(str(agent.Failed("a"))) is str  # the model only ever sees the text
 agent.to_recycle_bin, agent.CONFIRM = real_bin, real_confirm
 agent.ONLINE = False
 for name, args in [("weather", {"place": "x"}), ("web_search", {"query": "x"}), ("read_webpage", {"url": "https://x.org"}),
@@ -696,13 +717,14 @@ assert any("LL.expired(" in c for c in shown) and fake.waiting == {}
 lucky.APPROVAL_SECONDS = 300
 
 # ---- v1.7: the trigram index finds exactly what a full scan finds, and an older index gets it once ----
-with tempfile.TemporaryDirectory() as t3:
+with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as t3:  # Windows may still hold the db a moment
     real_db, indexer.DB = indexer.DB, Path(t3) / "old.db"
     con = sqlite3.connect(indexer.DB)  # an index made before v1.7 (version 1, no paths table)
     con.executescript("create table files(id integer primary key, path text unique, name text, ext text, size int, "
-                      "mtime real, seen int); pragma user_version = 1;")
+                      "mtime real, seen int); pragma user_version = 1; pragma journal_mode = wal;")  # as connect() makes it
     names = ["C:\\Docs\\Resume 2026.pdf", "C:\\Docs\\my_résumé.docx", "D:\\Work\\100%_done.txt", "D:\\Work\\ab.txt",
-             "D:\\Old\\resume-old.PDF", "E:\\x\\Invoice plumber.pdf"]
+             "D:\\Old\\resume-old.PDF", "E:\\x\\Invoice plumber.pdf", "C:\\Docs\\RÉSUMÉ final.pdf",
+             'D:\\Work\\say "hi" now.txt', "D:\\Work\\naïve_ä.txt", "D:\\Work\\日本語メモ.txt"]
     con.executemany("insert into files(path, name, ext, size, mtime, seen) values (?,?,?,1,1,1)",
                     [(p, p.rsplit("\\", 1)[1], os.path.splitext(p)[1].lower()) for p in names])
     con.commit()
@@ -727,6 +749,7 @@ with tempfile.TemporaryDirectory() as t3:
         assert con.execute("select count(*) from paths where paths match '\"sume\"'").fetchone()[0] == 2
         con.execute("insert into files(path, name, ext, size, mtime, seen) values ('F:\\New\\resume.txt','resume.txt','.txt',1,1,1)")
         con.execute("delete from files where path = 'D:\\Old\\resume-old.PDF'")
+        con.execute("update files set path = 'G:\\Moved\\Invoice plumber.pdf' where path = 'E:\\x\\Invoice plumber.pdf'")
         con.commit()
 
     def scan(words, under=""):  # what the plain LIKE search (before v1.7) finds, reading every row
@@ -740,9 +763,32 @@ with tempfile.TemporaryDirectory() as t3:
                                                  (agent.like(under + "\\") + "%",))}
         return rows
     for words, under in [(["resume"], ""), (["RESUME", "pdf"], ""), (["100%", "done"], ""), (["ab"], ""),
-                         (["docs"], "C:\\Docs"), (["plumber", "invoice"], ""), (["zzz"], "")]:
+                         (["docs"], "C:\\Docs"), (["plumber", "invoice"], ""), (["zzz"], ""), (["résumé"], ""),
+                         (["RÉSUMÉ"], ""), (['"hi"'], ""), (["naïve"], ""), (["ä"], ""), (["日本語"], ""), (["2026"], ""),
+                         (["moved"], ""), (["x\\invoice"], "")]:
         found = {line.split("  ")[0] for line in agent.find_files(" ".join(words), under=under).splitlines()[1:]}
         assert found == scan(words, under), (words, found, scan(words, under))
     assert "F:\\New\\resume.txt" in agent.find_files(name="resume") and "resume-old" not in agent.find_files(name="resume")
+    assert "G:\\Moved" in agent.find_files(name="plumber") and "E:\\x" not in agent.find_files(name="plumber")
+    # two upgrades at once (the indexer and indexer.py by hand): one builds, the other waits and finds it done
+    indexer.DB = Path(t3) / "two.db"
+    with closing(sqlite3.connect(indexer.DB)) as con:
+        con.executescript("create table files(id integer primary key, path text unique, name text, ext text, size int, "
+                          "mtime real, seen int); pragma user_version = 1; pragma journal_mode = wal;")  # as connect() makes it
+        con.executemany("insert into files(path, name) values (?, 'x')", [(f"C:\\f{i}\\resume{i}.txt",) for i in range(20000)])
+        con.commit()
+    errors = []
+
+    def upgrade():
+        try:
+            indexer.migrate_paths()
+        except Exception as e:
+            errors.append(e)
+    both = [threading.Thread(target=upgrade) for _ in range(2)]
+    [t.start() for t in both]
+    [t.join() for t in both]
+    with closing(indexer.connect()) as con:
+        assert not errors and con.execute("pragma user_version").fetchone()[0] == 2, errors
+        assert con.execute("select count(*) from paths where paths match '\"resume\"'").fetchone()[0] == 20000
     indexer.DB = real_db
 print("ok")

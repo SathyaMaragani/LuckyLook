@@ -442,6 +442,13 @@ CONFIRM = ask_in_terminal  # ask() swaps in the popup's Allow/Deny
 NO = "NOT DONE. The user clicked Deny, so nothing changed. Say that it was not done because they said no."
 REFUSED = ('refused. Tell the user exactly: "You\'ve put that folder off limits for me, so I can\'t look in it." '
            "Don't give any other reason and don't try another way in.")
+
+
+class Failed(str):
+    """What an action returns when, after the user's Allow, it still didn't happen. run_tool records it as failed,
+    so the answer and audit.jsonl never call it done (and no wording has to be matched to find out)."""
+
+
 REMIND_LOCK = threading.Lock()  # the popup takes due reminders out while the agent may be adding one
 PREVIEW_LINES = 30  # of a file write_file is about to save (or a change, or a command), shown with Allow/Deny
 RUNS = {".exe", ".bat", ".cmd", ".ps1", ".py", ".pyw", ".vbs", ".js", ".msi", ".lnk", ".reg", ".com", ".scr"}
@@ -486,6 +493,8 @@ def move_item(path: str, to: str):
     if not CONFIRM(f"move {path} to {dest}"):
         return NO
     shutil.move(path, dest)
+    if not os.path.exists(dest) or os.path.exists(path):  # checked, not assumed
+        return Failed(f"tried to move it to {dest}, but it isn't there")
     return f"moved to {dest}"
 
 
@@ -495,7 +504,7 @@ def recycle_item(path: str):
         return "doesn't exist"
     if not CONFIRM(f"send {path} to the Recycle Bin"):
         return NO
-    return "couldn't delete it" if to_recycle_bin(path) else "sent to the Recycle Bin"
+    return Failed("couldn't delete it") if to_recycle_bin(path) else "sent to the Recycle Bin"
 
 
 def to_recycle_bin(path):
@@ -518,9 +527,13 @@ def write_file(path: str, text: str):
     if not CONFIRM(f"{verb} {path}{' (the old one goes to the Recycle Bin)' if old else ''} with:\n\n{shorten(text)}\n"):
         return NO
     if old and to_recycle_bin(path):
-        return "couldn't move the old file to the Recycle Bin, so nothing was written"
+        return Failed("couldn't move the old file to the Recycle Bin, so nothing was written")
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
-    Path(path).write_text(text if text.endswith("\n") else text + "\n", encoding="utf-8")
+    text = text.replace("\r\n", "\n")  # Windows adds its own \r when writing
+    text = text if text.endswith("\n") else text + "\n"
+    Path(path).write_text(text, encoding="utf-8")
+    if Path(path).read_text(encoding="utf-8") != text:
+        return Failed(f"wrote {path}, but reading it back gave different text")
     return f"{'replaced' if old else 'created'} {path} ({len(text.splitlines())} lines)"
 
 
@@ -546,9 +559,11 @@ def edit_file(path: str, old: str, new: str):
     if not CONFIRM(f"change {path} (the old version goes to the Recycle Bin):\n\n{shorten(old, '− ')}\n{shorten(new, '+ ')}\n"):
         return NO
     if to_recycle_bin(path):
-        return "couldn't move the old version to the Recycle Bin, so nothing was changed"
+        return Failed("couldn't move the old version to the Recycle Bin, so nothing was changed")
     with open(path, "w", encoding="utf-8-sig" if bom else "utf-8", newline="\r\n" if b"\r\n" in raw else "\n") as f:
         f.write(text.replace(old, new))
+    if Path(path).read_text(encoding="utf-8-sig").replace("\r\n", "\n") != text.replace(old, new):
+        return Failed(f"changed {path}, but reading it back gave different text")
     return f"changed {path}"
 
 
@@ -564,11 +579,12 @@ def run_command(command: str):
     try:
         r = run_powershell(command, cwd=Path.home(), timeout=RUN_SECONDS)
     except subprocess.TimeoutExpired:
-        return f"still running after {RUN_SECONDS} seconds, so it was stopped"
+        return Failed(f"still running after {RUN_SECONDS} seconds, so it was stopped")
     err = r.stderr  # PowerShell sends its errors as XML when run like this: just their text
     if err.startswith("#< CLIXML"):
         err = html.unescape("".join(re.findall(r'<S S="Error">(.*?)</S>', err, re.S))).replace("_x000D__x000A_", "\n")
-    return "\n".join(s for s in (f"exit code {r.returncode}", r.stdout.strip(), err.strip()) if s)
+    out = "\n".join(s for s in (f"exit code {r.returncode}", r.stdout.strip(), err.strip()) if s)
+    return Failed(out) if r.returncode else out
 
 
 def processes(name=""):
@@ -600,7 +616,7 @@ def close_app(name: str, force: bool = False):
     left = {p for _, p in processes(names[0])} & {p for _, p in procs}
     if not left:
         return f"closed {names[0]}"
-    return (f"asked {names[0]} to close, but it's still running ({len(left)} of {len(procs)} processes): it may be "
+    return Failed(f"asked {names[0]} to close, but it's still running ({len(left)} of {len(procs)} processes): it may be "
             "asking to save, or have no window. force=True ends it, but only if the user says so")
 
 
@@ -990,12 +1006,12 @@ def send_message(to: str, text: str, app: str = "telegram"):
     if not CONFIRM(f"send this {name} message to {shown}:\n\n{text}\n"):
         return NO
     if not to_front(h):  # clicking Allow put LuckyLook in front
-        return f"couldn't bring {name} back to the front, so nothing was sent"
+        return Failed(f"couldn't bring {name} back to the front, so nothing was sent")
     time.sleep(0.3)
     if not keys_to(h, text):
-        return f"you switched to another window, so nothing was sent"
+        return Failed("you switched to another window, so nothing was sent")
     if not keys_to(h, 0x0D):  # typed but not sent: it's left in the box, not sent anywhere else
-        return f"you switched to another window before it was sent; the message is typed in {name}, not sent"
+        return Failed(f"you switched to another window before it was sent; the message is typed in {name}, not sent")
     return f"sent to {shown} on {name}"
 
 
@@ -1053,12 +1069,12 @@ def call(to: str, app: str = "whatsapp", video: bool = False):
         if not CONFIRM(f"start a WhatsApp {kind} with {shown}"):
             return NO
         if not to_front(h):  # clicking Allow put LuckyLook in front
-            return "couldn't bring WhatsApp back to the front, so no call was made"
+            return Failed("couldn't bring WhatsApp back to the front, so no call was made")
         time.sleep(0.4)
         before = {w for _, w in app_windows(a["exe"])}
         problem = click(auto, button, h)  # a real click: pressing it through accessibility didn't start calls
         if problem:
-            return problem + ", so no call was made"
+            return Failed(problem + ", so no call was made")
     for _ in range(8):  # a call opens its own window
         time.sleep(0.5)
         if {w for _, w in app_windows(a["exe"])} - before:
@@ -1067,7 +1083,7 @@ def call(to: str, app: str = "whatsapp", video: bool = False):
                              "Answer YES or NO only.")
     if seen.strip().upper().startswith("YES"):
         return f"started a WhatsApp {kind} with {shown}"
-    return (f"clicked WhatsApp's {kind} button for {shown}, but no call appeared: the call didn't start. "
+    return Failed(f"clicked WhatsApp's {kind} button for {shown}, but no call appeared: the call didn't start. "
             "Tell the user it didn't work.")
 
 
@@ -1167,7 +1183,7 @@ def create_folder(path: str):
     if not CONFIRM(f"create the folder {path}"):
         return NO
     os.makedirs(path)
-    return f"created {path}"
+    return f"created {path}" if os.path.isdir(path) else Failed(f"tried to create {path}, but it isn't there")
 
 
 def remember(fact: str):
@@ -1214,11 +1230,6 @@ def result(text, status):
     r = Result(text if len(text) <= MAX_TOOL_CHARS else text[:MAX_TOOL_CHARS] + "\n…[truncated]")
     r.status = status
     return r
-
-
-# how the actions say they didn't happen after all (test_lucky pins each one)
-FAILED = re.compile(r"nothing was (sent|written|changed|moved)|no call was made|, not sent\b|^couldn't|didn't start|"
-                    r"still running|didn't open")
 
 
 def bad_args(fn, args):
@@ -1293,14 +1304,15 @@ def run_tool(name, args):
         return ok
     CONFIRM = confirm
     try:
-        out = str(fn(**typed(fn, args)))
+        raw = fn(**typed(fn, args))
+        out = str(raw)
         if out.startswith("refused"):
             status = "refused"
         elif out == NO or asked and not all(ok for _, ok in asked):
             status = "denied"
         elif out.startswith("error"):
             status = "error"
-        elif RISK[name] == "act" and FAILED.search(out):
+        elif isinstance(raw, Failed):
             status = "failed"  # allowed, but it didn't happen
         elif RISK[name] == "act":
             status = "allowed" if asked else "not done"  # an action that never asked never acted
