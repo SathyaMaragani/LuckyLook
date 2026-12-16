@@ -15,7 +15,7 @@ import tools_local
 
 def same_person(asked, shown):
     """Whether the chat that opened is the person asked for: every word asked appears (allowing for small spelling
-    differences) in the name shown, e.g. "Yeshwanth" in "Yeshwanth Kumar"."""
+    differences) in the name shown, e.g. "Shreya" in "Shreya Kapoor"."""
     import difflib
     words = re.findall(r"\w+", shown.lower())
     return bool(words) and all(any(difflib.SequenceMatcher(None, a, w).ratio() >= 0.8 for w in words)
@@ -78,7 +78,7 @@ def telegram_chats(unread_only: bool = False, limit: int = 20):
 
 
 def telegram_read(chat: str, limit: int = 30, since: str = ""):
-    """Read a Telegram chat's recent messages, to answer or summarise ("what did Yeshwanth say today?").
+    """Read a Telegram chat's recent messages, to answer or summarise ("what did Shreya say today?").
     chat: its name (a person, a group, a channel, or "Saved Messages"). since: "YYYY-MM-DD" or "YYYY-MM-DD HH:MM" for
     only the messages from then. Each line: [message id] time sender: text [file or photo, if any]."""
     return tg.read(chat, limit, since)

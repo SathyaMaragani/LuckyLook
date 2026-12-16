@@ -9,6 +9,8 @@ import os
 import queue
 import re
 import shutil
+import socket
+import ssl
 import sys
 import sqlite3
 import ctypes
@@ -449,9 +451,9 @@ assert voice.spoken("## Drives\n- **C:** `72 GB` free 😀\n| a | b |\n|---|---|
 assert voice.strip_wake("Hey Lucky! Hey Lucky, what time is it?") == "what time is it?" and voice.strip_wake("I feel lucky") == "I feel lucky"
 assert [voice.answer_yes(t) for t in ("Yes, go ahead.", "No, don't.", "Hmm.", "Yeah")] == [True, False, None, True]
 # Telegram: only the right person's chat counts; names in me.md's People list are hints for listening
-assert tools_chat.same_person("Yeshwanth", "Yeshwanth Kumar") and tools_chat.same_person("Yeshwanth", "Yashwanth")
-assert not tools_chat.same_person("Yeshwanth", "Saved Messages") and not tools_chat.same_person("Ishwant", "Yeshwanth")
-assert not tools_chat.same_person("Ravi", "") and not tools_chat.same_person("Ravi Teja", "Ravi")
+assert tools_chat.same_person("Shreya", "Shreya Kapoor") and tools_chat.same_person("Shreya", "Shriya")
+assert not tools_chat.same_person("Shreya", "Saved Messages") and not tools_chat.same_person("Riya", "Shreya")
+assert not tools_chat.same_person("Kiran", "") and not tools_chat.same_person("Kiran Rao", "Kiran")
 assert tools_chat.send_message("x", "y", app="signal") == "can send on Telegram and WhatsApp only"
 assert tools_chat.call("x", app="telegram").startswith("can call on WhatsApp only")
 # the tray menu builds (it once failed on every right-click), with "Hey Lucky" ticked when on
@@ -483,14 +485,14 @@ with tempfile.TemporaryDirectory() as td:
 
 # Telegram's API tools, without an account: names, dates, how messages read, and what happens before connecting
 import tg  # noqa: E402
-assert tg.match("Yeshwanth", ["Yeshwanth KL", "Ravi", "Yashwanth Rao", "Family"]) == [0, 2]
-assert tg.match("ravi teja", ["Ravi", "Ravi Teja"]) == [1] and tg.match("x", []) == []
+assert tg.match("Shreya", ["Shreya KP", "Kiran", "Shriya Rao", "Family"]) == [0, 2]
+assert tg.match("kiran rao", ["Kiran", "Kiran Rao"]) == [1] and tg.match("x", []) == []
 assert tg.when("") is None and tg.when("2026-11-19").hour == 0 and tg.when("2026-11-19 10:30").minute == 30
 dt = datetime.datetime(2026, 11, 19, 9, 5, tzinfo=datetime.timezone.utc)
-doc = types.SimpleNamespace(id=7, out=False, date=dt, message="the bill\nis here", sender=types.SimpleNamespace(first_name="Ravi"),
+doc = types.SimpleNamespace(id=7, out=False, date=dt, message="the bill\nis here", sender=types.SimpleNamespace(first_name="Kiran"),
                             media=True, photo=None, video=None, voice=None, audio=None, sticker=None,
                             file=types.SimpleNamespace(name="bill.pdf", size=2_100_000))
-assert tg.line(doc).startswith("[7] ") and tg.line(doc).endswith(" Ravi: the bill is here [document: bill.pdf, 2.1 MB]")
+assert tg.line(doc).startswith("[7] ") and tg.line(doc).endswith(" Kiran: the bill is here [document: bill.pdf, 2.1 MB]")
 real_keys_file, tg.KEYS = tg.KEYS, Path(tempfile.mkdtemp()) / "telegram.json"  # never the real login
 tg.KEYS.write_text(json.dumps({"api_id": 1, "api_hash": "x"}), encoding="utf-8")
 tg._sent_loaded = True
@@ -498,9 +500,9 @@ tg._sent[:] = [time.time() - 3700] + [time.time() - 60] * (tg.SENDS_PER_HOUR - 1
 assert tg.send_limit() is None
 tg._sent.append(time.time())
 assert "in the last hour" in tg.send_limit() and "about 60 minutes" in tg.send_limit()
-real_find, tg.find_chat = tg.find_chat, lambda to: ("entity", "Yeshwanth KL")
+real_find, tg.find_chat = tg.find_chat, lambda to: ("entity", "Shreya KP")
 real_conn, tg.connected = tg.connected, lambda: True
-assert tools_chat.send_message("Yeshwanth", "hi").endswith(", so nothing was sent")  # over the limit: not even asked
+assert tools_chat.send_message("Shreya", "hi").endswith(", so nothing was sent")  # over the limit: not even asked
 tg.find_chat, tg.connected = real_find, real_conn
 tg.save_sent()
 tg._sent.clear()
@@ -514,14 +516,14 @@ real_keys, desktop.keys = desktop.keys, lambda *p: (_ for _ in ()).throw(Asserti
 assert desktop.keys_to(1, "Hi", 0x0D) is False  # window 1 isn't in front: nothing is typed
 desktop.keys = real_keys
 assert registry.schema(tools_chat.call)["function"]["parameters"]["properties"]["video"] == {"type": "boolean"}
-assert lucky.step_text("call", {"to": "Yeshwanth"}) == ("Calling", "Yeshwanth")
+assert lucky.step_text("call", {"to": "Shreya"}) == ("Calling", "Shreya")
 assert set(tools_chat.CHAT_APPS) == {"telegram", "whatsapp"} and registry.schema(tools_chat.send_message)["function"]["parameters"][
     "required"] == ["to", "text"]
 with tempfile.TemporaryDirectory() as td:
     real_here, voice.HERE = voice.HERE, Path(td)
-    Path(td, "me.md").write_text("Name: me\n## People\n<!-- hint -->\n- Yeshwanth (college)\n- Ravi Teja: work\n\n## Other\n- not a name\n",
+    Path(td, "me.md").write_text("Name: me\n## People\n<!-- hint -->\n- Shreya (college)\n- Kiran Rao: work\n\n## Other\n- not a name\n",
                                  encoding="utf-8")
-    assert voice.people() == ["Yeshwanth", "Ravi Teja"]
+    assert voice.people() == ["Shreya", "Kiran Rao"]
     voice.HERE = real_here
 noise = np.random.default_rng(7)  # the same background noise every run
 quiet = lambda s: (noise.standard_normal(int(16000 * s)) * 60).astype(np.int16)
@@ -530,6 +532,56 @@ blocks = lambda a: (a[i:i + 1600] for i in range(0, len(a), 1600))
 heard = voice.until_silence(blocks(np.concatenate([quiet(1), loud(1.5), quiet(3)])))
 assert heard is not None and 2.4 <= len(heard) / 16000 <= 3.5  # ends ~0.8 s after the sound stops
 assert voice.until_silence(blocks(quiet(8))) is None  # nothing said: gives up
+# Eco/Gaming let the microphone go (Windows' mic icon goes away) but keep "Hey Lucky" switched on for after
+opened = []
+
+class FakeStream:
+    def __init__(self, **kw): opened.append(self); self.open = False
+    def start(self): self.open = True
+    def stop(self): pass
+    def close(self): self.open = False
+
+
+real_sd = sys.modules.get("sounddevice")
+sys.modules["sounddevice"] = types.SimpleNamespace(InputStream=FakeStream)
+try:
+    hv = voice.Voice()
+    hv.wake(True)
+    assert hv.stream and hv.stream.open
+    hv.hold(True)
+    assert hv.stream is None and hv.wake_on and not opened[-1].open  # released, the choice kept
+    hv.wake(True)
+    assert hv.stream is None  # turning it on while held doesn't take the mic
+    q = queue.Queue(); hv.open(); hv.recording = q  # a request started with the mic button still records
+    hv.listen_done(q)
+    assert hv.stream is None  # and lets go again afterwards
+    hv.hold(False)
+    assert hv.stream and hv.stream.open and len(opened) == 3
+    hv.wake(False)
+    assert hv.stream is None
+
+    def broken(**kw): raise OSError("Error querying device -1")
+    sys.modules["sounddevice"].InputStream = broken
+    hv2 = voice.Voice()  # Windows blocks the mic: "Hey Lucky" fails and stays off, and no mode change reopens it
+    with contextlib.suppress(OSError):
+        hv2.wake(True); raise AssertionError("a blocked mic must be reported")
+    assert not hv2.wake_on
+    sys.modules["sounddevice"].InputStream = FakeStream; n = len(opened)  # (access allowed later, for another app)
+    hv2.hold(True); hv2.hold(False)
+    assert hv2.stream is None and len(opened) == n  # still off, as its switch says
+    sys.modules["sounddevice"].InputStream = broken
+    hv.hold(True); hv.wake(True)
+    try:
+        hv.hold(False); raise AssertionError("a failed reopen must be reported")
+    except OSError:
+        pass
+    assert hv.stream is None and hv.wake_on
+finally:
+    if real_sd is None:
+        sys.modules.pop("sounddevice", None)
+    else:
+        sys.modules["sounddevice"] = real_sd
+
 if (voice.MODELS / "piper").exists():
     v = voice.Voice(on_wake=lambda: events.append("wake"), on_heard=lambda t: events.append(t))
 
@@ -605,12 +657,12 @@ day = {"date": "2026-11-19", "mintempC": "17", "maxtempC": "28",
        "hourly": [{"chanceofrain": "6", "weatherDesc": [{"value": "Sunny"}]}, {"chanceofrain": "30", "weatherDesc": [{"value": "Cloudy "}]}]}
 wttr = {"current_condition": [{"temp_C": "28", "FeelsLikeC": "24", "weatherDesc": [{"value": "Partly Cloudy "}], "humidity": "26",
                                "windspeedKmph": "16", "winddir16Point": "N", "precipMM": "0.0"}],
-        "nearest_area": [{"areaName": [{"value": "Hyderabad"}], "region": [{"value": "Telangana"}], "country": [{"value": "India"}]}],
+        "nearest_area": [{"areaName": [{"value": "London"}], "region": [{"value": "England"}], "country": [{"value": "United Kingdom"}]}],
         "weather": [day]}
 real_fetch, fetched = tools_web.fetch, []
 tools_web.fetch = lambda url, timeout=15: fetched.append(url) or json.dumps(wttr)
-out = tools_web.weather("Hyderabad")
-assert fetched[-1] == "https://wttr.in/Hyderabad?format=j1" and "Hyderabad, Telangana, India, now: 28°C" in out, out
+out = tools_web.weather("London")
+assert fetched[-1] == "https://wttr.in/London?format=j1" and "London, England, United Kingdom, now: 28°C" in out, out
 assert "2026-11-19: 17–28°C, Cloudy, chance of rain up to 30%" in out and "guessed" not in out, out
 assert "guessed from the internet connection" in tools_web.weather("")
 ddg = ('<a rel="nofollow" class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fwww.python.org%2Fdownloads%2F&amp;rut=1">'
@@ -655,11 +707,34 @@ except urllib.error.URLError as e:
     assert isinstance(e.reason, tools_web.NotPublic) and hops == ["/page"], (e, hops)
 tools_web.public_ip = real_public
 server.shutdown()
-for host in ["localhost", "127.0.0.1", "::1", "192.168.1.1", "10.0.0.5", "169.254.1.1"]:
-    with contextlib.suppress(tools_web.NotPublic):
+for host in ["localhost", "127.0.0.1", "::1", "192.168.1.1", "10.0.0.5", "169.254.1.1", "::ffff:127.0.0.1", "0.0.0.0",
+             "100.64.0.1", "fc00::1", "fe80::1", "[::1]", "224.0.0.1", "127.1", "2130706433", "0x7f.1"]:
+    with contextlib.suppress(tools_web.NotPublic, OSError):  # refused, or (number forms) not resolved at all
         tools_web.public_ip(host)
         raise AssertionError(f"{host} counted as public")
 assert tools_web.public_ip("93.184.216.34") == "93.184.216.34"
+# DNS rebinding: a name with one public and one private address is refused; each connection goes to the address
+# its own check returned, so a second, different DNS answer can't redirect it
+answers = iter([["93.184.216.34"], ["127.0.0.1"]])
+real_gai, real_cc = socket.getaddrinfo, socket.create_connection
+socket.getaddrinfo = lambda host, *a, **k: [(0, 0, 0, "", (ip, 0)) for ip in next(answers)]
+dialled = []
+socket.create_connection = lambda addr, *a, **k: dialled.append(addr) or types.SimpleNamespace()
+try:
+    tools_web.PublicHTTP("rebind.example", 80).connect()
+    assert dialled == [("93.184.216.34", 80)], dialled
+    with contextlib.suppress(tools_web.NotPublic):
+        tools_web.PublicHTTP("rebind.example", 80).connect()  # the second lookup now says this PC
+        raise AssertionError("connected after a private DNS answer")
+    socket.getaddrinfo = lambda host, *a, **k: [(0, 0, 0, "", ("93.184.216.34", 0)), (0, 0, 0, "", ("10.0.0.1", 0))]
+    with contextlib.suppress(tools_web.NotPublic):
+        tools_web.public_ip("mixed.example")
+        raise AssertionError("a name with a private address counted as public")
+finally:
+    socket.getaddrinfo, socket.create_connection = real_gai, real_cc
+assert dialled == [("93.184.216.34", 80)]
+tls = tools_web.PublicHTTPS("example.com")._context  # certificates are always checked
+assert tls.verify_mode == ssl.CERT_REQUIRED and tls.check_hostname
 
 # ---- v1.7: typed outcomes, the Online switch, checked arguments, the audit record ----
 real_confirm = permissions.CONFIRM
@@ -995,6 +1070,33 @@ for kind in ["startup", "foreground", "fullscreen", "memory_low", "memory_ok", "
     bus.publish(kind)
 assert len(wait_for(12)) == 12  # every kind delivered, and none of them asked the model
 bus.unsubscribe("*", broken); bus.unsubscribe("*", took)
+# a slow listener holds up delivery, never publishing; order is kept; a listener can leave from inside its own call
+order, gate = [], threading.Event()
+def slow(kind, data):
+    gate.wait(5); order.append(data["n"])
+def leaves(kind, data):
+    bus.unsubscribe("stress", leaves); order.append("left")
+bus.subscribe("stress", leaves); bus.subscribe("stress", slow)
+t = time.perf_counter()
+for n in range(20000):
+    bus.publish("stress", n=n)
+assert time.perf_counter() - t < 1.0, time.perf_counter() - t  # the queue grows; publishers aren't held up
+gate.set()
+t = time.time()
+while len(order) < 20001 and time.time() - t < 10:
+    time.sleep(0.01)
+assert order == ["left"] + list(range(20000)), (len(order), order[:3])
+bus.unsubscribe("stress", slow)
+# the same fact twice changes nothing twice: one mode change for two "full-screen game" events
+changes = []
+bus.subscribe("mode_changed", lambda k, d: changes.append(d["mode"]))
+modes.CHOSEN, modes.CURRENT, modes._state = "auto", "balanced", {"on_ac": True, "saver": False, "fullscreen": 0}
+real_unload_fn, modes.unload = modes.unload, lambda: 0
+modes._heard("fullscreen", {"state": 3}); modes._heard("fullscreen", {"state": 3})
+modes._heard("fullscreen", {"state": 0}); time.sleep(0.3)
+assert changes == ["gaming", "balanced"], changes
+modes.unload = real_unload_fn; modes.CURRENT = "balanced"
+bus._subscribers["mode_changed"].clear()
 urllib.request.urlopen = real_urlopen
 
 # ---- v1.8: resource modes. Balanced is LuckyLook as before; Auto follows power and games; Gaming frees the GPU ----
@@ -1027,11 +1129,28 @@ modes._heard("model_busy", {"what": "pictures"}); modes._heard("model_idle", {"w
 time.sleep(0.2); assert not unloaded  # pictures still at it
 modes._heard("model_idle", {"what": "pictures"}); assert unloads(1) == 1  # now
 modes._heard("model_busy", {"what": "chat"}); modes._heard("model_idle", {"what": "chat"})
-time.sleep(0.2); assert unloads(2) == 1  # once per game, not after every question
+assert unloads(2) == 2  # checked again after each question (an unload during loading finds nothing)
 modes._heard("fullscreen", {"state": 0}); assert modes.CURRENT == "balanced"
 modes.choose("performance"); modes._heard("power", {"on_ac": False, "saver": False}); modes._heard("fullscreen", {"state": 3})
 assert modes.CURRENT == "performance"  # what the user picked stays
-modes.choose("auto"); assert modes.CURRENT == "gaming" and unloads(2) == 2
+modes.choose("auto"); assert modes.CURRENT == "gaming" and unloads(3) == 3
+modes._heard("fullscreen", {"state": 0}); modes._heard("power", {"on_ac": True, "saver": False})
+assert modes.CURRENT == "balanced"
+modes._heard("foreground", {"exe": "game.exe"}); assert modes.CURRENT == "balanced"  # not listed: not a game
+settings.GAMES = ["Game.exe"]  # a borderless game the user listed
+modes._heard("foreground", {"exe": "notepad.exe"}); modes._heard("foreground", {"exe": "game.exe"})
+assert modes.CURRENT == "gaming" and unloads(4) == 4
+modes._heard("foreground", {"exe": "notepad.exe"}); assert modes.CURRENT == "balanced"
+settings.GAMING_UNLOAD = False  # Ollama shared with another app: keep the models loaded
+modes._heard("foreground", {"exe": "GAME.EXE"}); assert modes.CURRENT == "gaming"
+time.sleep(0.2); assert len(unloaded) == 4
+settings.GAMES, settings.GAMING_UNLOAD = [], True
+modes._heard("foreground", {"exe": "notepad.exe"}); assert modes.CURRENT == "balanced"
+assert lucky.ollama_note("http://127.0.0.1:11434/api/chat") == "" == lucky.ollama_note("http://[::1]:11434/api/chat")
+assert "2 s" in lucky.ollama_note("http://localhost:11434/api/chat")
+assert "sent to 192.168.1.20" in lucky.ollama_note("http://192.168.1.20:11434/api/chat")
+assert "sent to gpu-box" in lucky.ollama_note("http://gpu-box:11434/api/chat")
+assert lucky.ollama_note(settings.OLLAMA) == lucky.ollama_note(indexer.OLLAMA_EMBED) == ""
 try:
     modes.choose("turbo")
     raise RuntimeError("took an unknown mode")

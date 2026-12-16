@@ -323,9 +323,24 @@ def cpu_times():
     return t[0], t[1] + t[2]  # kernel time includes idle
 
 
+def ollama_note(url):
+    """What's wrong with an Ollama address someone set, if anything: kept as set, only reported."""
+    import ipaddress
+    import urllib.parse
+    host = urllib.parse.urlparse(url).hostname or ""
+    if host == "localhost":
+        return f"{url}: 'localhost' costs about 2 s a call on Windows; 127.0.0.1 is the same place, faster"
+    try:
+        if ipaddress.ip_address(host).is_loopback:
+            return ""
+    except ValueError:
+        pass
+    return f"{url}: not on this PC, so questions and what LuckyLook reads for them are sent to {host}"
+
+
 def ollama_state():
     try:
-        with urllib.request.urlopen("http://127.0.0.1:11434/api/ps", timeout=1) as r:
+        with urllib.request.urlopen(settings.OLLAMA.replace("/api/chat", "/api/ps"), timeout=1) as r:
             models = json.load(r)["models"]
     except OSError:
         return {"state": "off", "name": settings.MODEL}
@@ -493,14 +508,30 @@ class Lucky:
         for loop in (self.hotkey_loop, self.pump, self.tab_loop, self.frost_loop):
             threading.Thread(target=loop, daemon=True).start()
         events.publish("startup")
+        for url in (settings.OLLAMA, indexer.OLLAMA_EMBED):
+            if ollama_note(url):
+                print(f"Ollama address: {ollama_note(url)}", flush=True)
         if "--app" in sys.argv:
             self.q.put(("app", None))
         if self.prefs["wake"]:
             self.set_wake(True)
+        events.subscribe("mode_changed", lambda kind, data: self.q.put(("hold_mic", None)))  # not on the bus thread
+        self.q.put(("hold_mic", None))
         try:
             start_menu_shortcut()
         except Exception as e:  # e.g. a locked-down PC: LuckyLook works without it
             print(f"start menu shortcut: {e}", flush=True)
+
+    def hold_mic(self):
+        """Eco and Gaming let the microphone go; it's taken back when the mode allows voice again (only if "Hey Lucky"
+        is on and the mic opened before: voice.wake_on)."""
+        try:
+            self.voice.hold(not modes.get("voice"))
+            if self.mic_error.startswith("The microphone couldn't be reopened"):
+                self.mic_error = ""
+        except Exception as e:  # e.g. unplugged meanwhile, or Windows' microphone access turned off
+            print(f"microphone: {e!r}", flush=True)
+            self.mic_error = self.mic_error or f"The microphone couldn't be reopened after {modes.CURRENT.title()} mode ended: {e}"
 
     # --- background threads ---
 
@@ -1211,6 +1242,7 @@ SETTINGS = {  # tray menu choices that the pump thread carries out
     "restart": Lucky.restart,
     "reindex": lambda p: p.reindex.set(),  # index_loop starts a full pass within a few seconds
     "wake": lambda p: p.set_wake(not p.prefs["wake"]),
+    "hold_mic": Lucky.hold_mic,
     "telegram": lambda p: p.connect_telegram(),
     **{f"mode_{m}": (lambda m: lambda p: p.choose_mode(m))(m) for m in ("auto", "balanced", "performance", "eco", "gaming")},
 }

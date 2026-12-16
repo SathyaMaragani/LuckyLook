@@ -84,6 +84,8 @@ MODES = {
     "gaming": {"keep_alive": 0, "background": False, "full_pass": False, "voice": False, "batch": 0.5, "cpu_busy": None},
 }
 MODE = "auto"  # auto: Gaming while a full-screen game runs, Eco on battery or battery saver, else Balanced
+GAMES = []  # program files that mean Gaming in Auto even when not detected as full screen (borderless): ["game.exe"]
+GAMING_UNLOAD = True  # Gaming unloads LuckyLook's models. Ollama is shared: another app using the same model loses it too
 MAX_DEFER_HOURS = 24  # a full pass held back by Eco or Gaming runs anyway after this long (search mustn't go stale)
 
 TOOL_SELECT = False  # True: send the model only the tools that fit the question (tool_select.py; see its notes)

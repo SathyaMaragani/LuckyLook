@@ -5,6 +5,16 @@ cares subscribes. Windows reports them (lucky.py's tray window); nothing here po
 publish() never waits: it queues the event and returns, so Windows' message thread is never held up. One thread
 hands events to subscribers in order; one that fails is logged and the others still get it.
 
+Limits, by design:
+- A slow listener delays the events after it, never a publisher. Listeners do quick work or start a thread.
+- The queue isn't bounded: every source is low-rate (foreground once per app switch, files_changed once per batch,
+  model events once per call). 20,000 queued events behind a stuck listener are delivered in order (self-check).
+- unsubscribe() during delivery: an event already being handed out can still reach that listener once.
+- Delivery is on a daemon thread: events still queued when LuckyLook exits are dropped. Nothing depends on
+  "shutdown" being delivered.
+- model_busy/idle arrive a moment after the call starts, so Gaming can unload just as a question begins: Ollama
+  then finishes that answer, or loads the model again for it. Slower once, never wrong.
+
 Kinds and their data:
   startup, shutdown                          -
   suspend, resume                            -

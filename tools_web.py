@@ -85,7 +85,7 @@ def public_ip(host):
         ips = {ipaddress.ip_address(a[4][0].split("%")[0]) for a in socket.getaddrinfo(host, None)}
     except (OSError, ValueError) as e:
         raise OSError(f"couldn't find {host} ({e})") from None
-    if not ips or not all(ip.is_global for ip in ips):
+    if not ips or not all(ip.is_global and not ip.is_multicast for ip in ips):
         raise NotPublic(f"{host} isn't on the public internet")
     return str(min(ips, key=lambda ip: ip.version))  # IPv4 first
 
@@ -128,8 +128,8 @@ def fetch(url, timeout=15):
 
 
 def weather(place: str = ""):
-    """The weather now and the next 3 days' forecast, from the internet (wttr.in). place: a city or area ("Hyderabad",
-    "London"); if the user names none, their city from About the user; empty = guessed from the internet connection.
+    """The weather now and the next 3 days' forecast, from the internet (wttr.in). place: a city or area ("London",
+    "Paris"); if the user names none, their city from About the user; empty = guessed from the internet connection.
     Use this for temperature, rain, weather questions: answer in the chat."""
     d = json.loads(fetch("https://wttr.in/" + quote_plus(place.strip()) + "?format=j1"))
     c, a = d["current_condition"][0], d["nearest_area"][0]

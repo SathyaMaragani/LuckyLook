@@ -83,7 +83,7 @@ def spoken(text):
 
 
 def people():
-    """The names under a "People" heading in me.md ("- Yeshwanth (college friend)" -> Yeshwanth): Whisper is told to
+    """The names under a "People" heading in me.md ("- Shreya (college friend)" -> Shreya): Whisper is told to
     expect them, so it spells them right."""
     try:
         text = (HERE / "me.md").read_text(encoding="utf-8")
@@ -138,6 +138,7 @@ class Voice:
         self.blocks = queue.Queue()
         self.stream = None
         self.wake_on = False
+        self.held = False  # Eco or Gaming: the mic is let go even with the wake word on (that choice is kept)
         self.recording = None  # a queue the recorder reads from, while one runs
         self.ring = collections.deque(maxlen=30)  # the last 3 s: "Hey Lucky, what's..." is all kept
         self.speaking = threading.Event()
@@ -161,18 +162,29 @@ class Voice:
 
     def close_if_idle(self):
         with self.lock:
-            if self.stream and not self.wake_on and self.recording is None:
+            if self.stream and (not self.wake_on or self.held) and self.recording is None:
                 self.stream.stop()
                 self.stream.close()
                 self.stream = None  # the mic is off (and Windows' mic icon goes away)
 
     def wake(self, on):
-        """Turns listening for the wake phrase on or off."""
-        self.wake_on = bool(on)
-        if on:
+        """Turns listening for the wake phrase on or off. If the mic can't open, it raises and stays off (so nothing
+        reopens it later while the switch shows off)."""
+        if on and not self.held:
             self.open()
-        else:
+        self.wake_on = bool(on)
+        if not on:
             self.close_if_idle()
+
+    def hold(self, on):
+        """on: let the microphone go (Windows' mic icon goes away), though the wake word stays switched on; a request
+        the user starts with the mic button still records. off: listen again if the wake word is on. Raises if the
+        mic can't be reopened (unplugged, or Windows' privacy setting): the caller says so."""
+        self.held = bool(on)
+        if on:
+            self.close_if_idle()
+        elif self.wake_on:
+            self.open()
 
     def run(self):
         """Hands each 0.1 s of sound to whoever needs it: a recording, or else the wake word. The wake word is two
