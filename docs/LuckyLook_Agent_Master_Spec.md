@@ -315,6 +315,18 @@ Prefer framed JSON IPC at first to avoid Python ABI coupling. Use PyO3/Maturin f
 
 ### v1.8 — Rust foundation
 
+> **Status after v1.8** (see [v1.8-report.md](v1.8-report.md)). The release followed a revised v1.8 plan: v1.7 finalised, modules split, intent router, Rust experiment, event bus, resource modes, tool selection, benchmarks.
+> - **Done:**
+>   - central permission policy and an audit log (v1.7);
+>   - typed outcomes, verified actions, and modules with one job each;
+>   - a native Rust helper with versioned IPC over stdin/stdout, timeouts, a Python fallback when it fails, and a job object so it ends with LuckyLook. It covers processes, stats, volume, watching folders, and power and foreground events. **Kept off:** single calls are no faster than Python;
+>   - resource modes (planned for v2.0, built here).
+> - **Measured and not kept:** Rust file traversal (v1.7: 2× on C:, not enough to justify packaging it).
+> - **Not done:**
+>   - cancelling a call to the Rust helper;
+>   - a Cargo workspace or CI build pipeline (there's one crate, built by hand);
+>   - the watcher recovering missed changes by itself (the full index pass does it).
+
 - [ ] Establish Cargo workspace and build pipeline.
 - [ ] Implement native file traversal and watcher; benchmark against Python.
 - [ ] Implement Windows system controls and resource monitoring with typed interfaces.
@@ -327,7 +339,7 @@ Prefer framed JSON IPC at first to avoid Python ABI coupling. Use PyO3/Maturin f
 
 - [ ] Migrate desktop shell to Tauri while reusing frosted-glass UI assets.
 - [ ] Reproduce popup, monitor positioning, global hotkey, screen-edge tab, tray, main app, settings and startup behavior.
-- [ ] Add background process lifecycle and resource modes.
+- [ ] Add background process lifecycle and resource modes. *(Resource modes: done in v1.8.)*
 - [ ] Create installer, upgrade/rollback and migration procedures.
 - [ ] Preserve chats, reminders, settings, voice models and index.
 

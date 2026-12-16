@@ -55,6 +55,5 @@ Imports point one way only, from the top of this list down. Nothing imports `luc
 
 ## Going back to v1.7
 
-- **Code:** the split changed no behaviour. The tool schemas, tool list, risk table and system prompt are identical: compared by hash before and after.
-- **Data:** none was touched. The index, chats, memory, reminders, prefs and the Telegram login are all unchanged.
-- **To go back:** check out the v1.7.0 tag; no data migration is needed.
+- **The module split itself changed no behaviour.** The tool schemas, tool list, risk table and system prompt are identical, compared by hash before and after.
+- **For everything else v1.8 changed,** and the switches that turn each part off, see "Upgrading and rolling back" in [v1.8-report.md](v1.8-report.md).
