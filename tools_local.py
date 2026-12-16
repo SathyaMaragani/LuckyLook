@@ -21,6 +21,7 @@ from contextlib import closing
 from pathlib import Path
 
 import indexer
+import modes
 import settings
 
 
@@ -228,7 +229,7 @@ def look_at_image(path: str, question: str = ""):
            "images": [base64.b64encode(p.read_bytes()).decode()]}
     # same model and num_ctx as the chat, so Ollama doesn't swap or reload anything
     body = json.dumps({"model": settings.MODEL, "messages": [msg], "stream": False, "think": False,
-                       "options": {"num_ctx": settings.NUM_CTX}}).encode()
+                       "options": {"num_ctx": settings.NUM_CTX}, **modes.keep_alive()}).encode()
     req = urllib.request.Request(settings.OLLAMA, body, {"Content-Type": "application/json"})
     with urllib.request.urlopen(req, timeout=600) as r:
         return json.load(r)["message"]["content"]

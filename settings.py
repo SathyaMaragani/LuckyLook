@@ -71,6 +71,21 @@ AUDIT = HERE / "audit.jsonl"  # one line per action: when, which tool, what was 
 SEARCH = {"youtube": "https://www.youtube.com/results?search_query=", "google": "https://www.google.com/search?q=",
           "bing": "https://www.bing.com/search?q="}  # open_website searches these directly; other sites via Bing
 ROUTE = True  # short, clear commands ("mute", "open Downloads") skip the model (router.py); False: the model does all
+# Resource modes (modes.py). keep_alive: how long Ollama keeps the model in memory after a question (None: Ollama's
+# own default, 5 min). background: meaning vectors and picture descriptions between questions (the model, on the GPU).
+# full_pass: the 6-hourly reindex of all drives may start. voice: "Hey Lucky" listens. batch: background items per go.
+# cpu_busy: background model work waits while the processor is busier than this % (None: it doesn't look). For exactly
+# LuckyLook before v1.8, copy MODES into local_settings.py with "cpu_busy": None for balanced.
+MODES = {
+    "balanced": {"keep_alive": None, "background": True, "full_pass": True, "voice": True, "batch": 1.0, "cpu_busy": 60},
+    "performance": {"keep_alive": "30m", "background": True, "full_pass": True, "voice": True, "batch": 2.0,
+                    "cpu_busy": None},
+    "eco": {"keep_alive": "1m", "background": False, "full_pass": False, "voice": False, "batch": 0.5, "cpu_busy": None},
+    "gaming": {"keep_alive": 0, "background": False, "full_pass": False, "voice": False, "batch": 0.5, "cpu_busy": None},
+}
+MODE = "auto"  # auto: Gaming while a full-screen game runs, Eco on battery or battery saver, else Balanced
+MAX_DEFER_HOURS = 24  # a full pass held back by Eco or Gaming runs anyway after this long (search mustn't go stale)
+
 NATIVE = False  # use native/lucky-core (an experiment: build it with cargo first); off: everything in Python
 
 try:

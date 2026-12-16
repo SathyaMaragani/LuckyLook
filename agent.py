@@ -14,6 +14,7 @@ import urllib.request
 import execution
 import permissions
 import events
+import modes
 import router
 import registry
 import settings
@@ -99,7 +100,7 @@ def ask(question, history=(), on_text=lambda s: print(s, end="", flush=True), on
         content, retried, acted, nudged = "", False, False, False
         for _ in range(settings.MAX_STEPS):
             body = json.dumps({"model": settings.MODEL, "messages": messages, "tools": registry.SCHEMAS, "think": settings.THINK,
-                               "options": {"num_ctx": settings.NUM_CTX}}).encode()
+                               "options": {"num_ctx": settings.NUM_CTX}, **modes.keep_alive()}).encode()
             req = urllib.request.Request(settings.OLLAMA, body, {"Content-Type": "application/json"})
             content, thinking, calls, error = "", "", [], ""
             try:

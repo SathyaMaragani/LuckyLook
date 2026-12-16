@@ -1,4 +1,5 @@
 """Self-check: python test_lucky.py"""
+import collections
 import contextlib
 import datetime
 import io
@@ -32,6 +33,7 @@ import router  # noqa: E402
 import native  # noqa: E402
 import events as bus  # noqa: E402  (the self-check has its own `events`)
 import pc_events  # noqa: E402
+import modes  # noqa: E402
 import settings  # noqa: E402
 import tools_actions  # noqa: E402
 import tools_chat  # noqa: E402
@@ -964,6 +966,7 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as t6:
     shown = []
     fake = types.SimpleNamespace(tray=types.SimpleNamespace(notify=lambda title, text: shown.append(text)))
     real_check, lucky.REMIND_CHECK = lucky.REMIND_CHECK, 3600  # so only an event can wake it
+    modes.CURRENT = "gaming"  # reminders show in every mode
     loop = threading.Thread(target=lucky.Lucky.remind_loop, args=(fake,), daemon=True)
     loop.start(); time.sleep(0.3)
     def add_due(text):
@@ -984,6 +987,7 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as t6:
     fake.tray = None; bus.publish("reminder_set"); loop.join(3)
     assert not loop.is_alive()  # ended before the real reminders file is back
     lucky.REMIND_CHECK, settings.REMINDERS = real_check, real_rem
+    modes.CURRENT = "balanced"
 got.clear()
 for kind in ["startup", "foreground", "fullscreen", "memory_low", "memory_ok", "files_changed", "index_started",
              "index_finished", "reminder_due", "model_busy", "model_idle", "shutdown"]:
@@ -991,6 +995,95 @@ for kind in ["startup", "foreground", "fullscreen", "memory_low", "memory_ok", "
 assert len(wait_for(12)) == 12  # every kind delivered, and none of them asked the model
 bus.unsubscribe("*", broken); bus.unsubscribe("*", took)
 urllib.request.urlopen = real_urlopen
+
+# ---- v1.8: resource modes. Balanced is LuckyLook as before; Auto follows power and games; Gaming frees the GPU ----
+sent = []
+def model_says(req, timeout):
+    sent.append(json.loads(req.data))
+    return io.BytesIO(b'{"message": {"content": "Hi."}}\n')
+real_urlopen, urllib.request.urlopen = urllib.request.urlopen, model_says
+for mode, want in [("balanced", None), ("performance", "30m"), ("eco", "1m"), ("gaming", 0)]:
+    modes.CURRENT = mode
+    agent.ask("hello", on_text=lambda t: None)
+    assert sent[-1].get("keep_alive", None) == want and ("keep_alive" in sent[-1]) == (want is not None), (mode, sent[-1])
+urllib.request.urlopen = real_urlopen
+unloaded = []
+real_unload, modes.unload = modes.unload, lambda: unloaded.append(1) or 0
+def unloads(n):
+    t = time.time()
+    while len(unloaded) < n and time.time() - t < 2:
+        time.sleep(0.01)
+    return len(unloaded)
+modes.CHOSEN, modes.CURRENT, modes._state = "auto", "balanced", {"on_ac": True, "saver": False, "fullscreen": 0}
+modes._heard("power", {"on_ac": False, "saver": False}); assert modes.CURRENT == "eco"
+modes._heard("power", {"on_ac": True, "saver": True}); assert modes.CURRENT == "eco"  # battery saver
+modes._heard("power", {"on_ac": True, "saver": False}); assert modes.CURRENT == "balanced"
+modes._heard("fullscreen", {"state": 2}); assert modes.CURRENT == "balanced"  # a full-screen video: the model stays
+modes._heard("model_busy", {"what": "chat"})  # answering right now
+modes._heard("fullscreen", {"state": 3}); assert modes.CURRENT == "gaming"
+time.sleep(0.2); assert not unloaded  # not in the middle of an answer
+modes._heard("model_busy", {"what": "pictures"}); modes._heard("model_idle", {"what": "chat"})
+time.sleep(0.2); assert not unloaded  # pictures still at it
+modes._heard("model_idle", {"what": "pictures"}); assert unloads(1) == 1  # now
+modes._heard("model_busy", {"what": "chat"}); modes._heard("model_idle", {"what": "chat"})
+time.sleep(0.2); assert unloads(2) == 1  # once per game, not after every question
+modes._heard("fullscreen", {"state": 0}); assert modes.CURRENT == "balanced"
+modes.choose("performance"); modes._heard("power", {"on_ac": False, "saver": False}); modes._heard("fullscreen", {"state": 3})
+assert modes.CURRENT == "performance"  # what the user picked stays
+modes.choose("auto"); assert modes.CURRENT == "gaming" and unloads(2) == 2
+try:
+    modes.choose("turbo")
+    raise RuntimeError("took an unknown mode")
+except ValueError:
+    pass
+modes.unload = real_unload
+asked = []
+def fake_ollama(path, body, timeout=30):
+    asked.append((path, body))
+    return {"models": [{"name": settings.MODEL, "size_vram": 6 * 2**30}, {"name": "nomic-embed-text:latest", "size_vram": 2**29},
+                       {"name": "someone-elses:7b", "size_vram": 2**30}]} if path == "/api/ps" else {}
+real_ollama, modes.ollama = modes.ollama, fake_ollama
+assert modes.unload() == 6 * 1024 + 512
+assert [(p, b["model"], b["keep_alive"]) for p, b in asked[1:]] == [("/api/generate", settings.MODEL, 0),
+                                                                     ("/api/embed", "nomic-embed-text", 0)]  # not theirs
+modes.ollama = real_ollama
+# index_loop: Eco and Gaming start no background model work and hold the full pass back (for a while only)
+calls = collections.Counter()
+real = {n: getattr(indexer, n) for n in ("index", "embed_some", "describe_some", "last_full", "migrate_paths")}
+indexer.index = lambda log: calls.update(["full"]); indexer.embed_some = lambda n=256: calls.update(["embed"]) or 0
+indexer.describe_some = lambda look, n=3: calls.update(["describe"]) or 0
+indexer.last_full = lambda: 0; indexer.migrate_paths = lambda: None
+real_defer, real_live_s = lucky.MAX_DEFER, lucky.LIVE_SECONDS
+lucky.LIVE_SECONDS = 0.05
+modes.CURRENT = "gaming"
+loop = types.SimpleNamespace(q=queue.Queue(), reindex=threading.Event())
+threading.Thread(target=lucky.Lucky.index_loop, args=(loop,), daemon=True).start()
+time.sleep(1)
+assert not calls, calls
+lucky.MAX_DEFER = 0  # held back long enough: it runs anyway
+time.sleep(0.5); assert calls["full"] >= 1 and not calls["embed"], calls
+modes.CURRENT = "performance"  # (Balanced would first wait for a quiet processor)
+t = time.time()
+while not calls["embed"] and time.time() - t < 3:
+    time.sleep(0.05)
+assert calls["embed"], calls
+modes.CURRENT = "eco"; time.sleep(0.3); calls.clear(); time.sleep(0.5)
+assert not calls["embed"], calls
+for n, f in real.items():
+    setattr(indexer, n, f)
+lucky.MAX_DEFER, lucky.LIVE_SECONDS, modes.CURRENT, modes.CHOSEN = real_defer, real_live_s, "balanced", "auto"
+assert lucky.cpu_free(None) and settings.MODES["balanced"]["keep_alive"] is None
+with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as t7:
+    real_prefs, lucky.PREFS = lucky.PREFS, Path(t7, "prefs.json")
+    me = types.SimpleNamespace(prefs={"speak": True, "wake": True})
+    lucky.Lucky.choose_mode(me, "eco")
+    assert modes.CHOSEN == "eco" == json.loads(lucky.PREFS.read_text())["mode"] and me.prefs["wake"] is True
+    modes.CHOSEN = "auto"
+    modes.start(json.loads(lucky.PREFS.read_text())["mode"]); assert modes.CHOSEN == "eco"  # restored on the next start
+    modes.start("nonsense"); assert modes.CHOSEN == "auto"
+    for kind in ("power", "fullscreen", "model_busy", "model_idle"):
+        bus.unsubscribe(kind, modes._heard); bus.unsubscribe(kind, modes._heard)  # (started twice above)
+    lucky.PREFS, modes.CHOSEN, modes.CURRENT = real_prefs, "auto", "balanced"
 
 for name, before in OURS.items():  # (see OURS at the top)
     assert set(vars(sys.modules[name])) <= before, (name, set(vars(sys.modules[name])) - before)

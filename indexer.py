@@ -376,7 +376,8 @@ def update(paths, log=print):
 
 def embed(texts):
     """Embeddings (unit-length lists of floats) for these texts, from EMBED_MODEL."""
-    body = json.dumps({"model": EMBED_MODEL, "input": texts, "truncate": True}).encode()
+    import modes  # (here: modes imports this file)
+    body = json.dumps({"model": EMBED_MODEL, "input": texts, "truncate": True, **modes.keep_alive()}).encode()
     events.publish("model_busy", what="meaning")
     try:
         with urllib.request.urlopen(urllib.request.Request(OLLAMA_EMBED, body, {"Content-Type": "application/json"}),

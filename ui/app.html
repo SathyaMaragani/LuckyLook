@@ -30,6 +30,12 @@
           <div class="opt"><span><b>Voice</b><small>All run on this PC.</small></span><span class="row-btns"><select id="voice-pick"></select><button class="btn" data-do="hear">Hear it</button></span></div>
         </section>
         <section class="card">
+          <h4><i class="ic ic-panel"></i>Power use</h4>
+          <div class="opt"><span><b>Mode</b><small id="mode-help"></small></span><select id="mode-pick">
+            <option value="auto">Auto</option><option value="balanced">Balanced</option><option value="performance">Performance</option><option value="eco">Eco</option><option value="gaming">Gaming</option>
+          </select></div>
+        </section>
+        <section class="card">
           <h4><i class="ic ic-globe"></i>Internet</h4>
           <label class="opt"><span><b>Answers from the internet</b><small>Weather, web searches, reading web pages, and searching websites. Off: LuckyLook looks nothing up online, so your words stay on this PC (Telegram, if connected, still works, and it can still open a website you name).</small></span><input type="checkbox" class="switch" data-set="online"></label>
         </section>
@@ -179,6 +185,13 @@ function showSettings(on) {
   $("#title").textContent = on ? "Settings" : (chat ? $(".chatrow.on .t")?.textContent || "Chat" : "New chat");
   if (on) api().settings().then(fill);
 }
+const MODE_HELP = {
+  auto: "Gaming while a full-screen game runs, Eco on battery or battery saver, Balanced otherwise.",
+  balanced: "LuckyLook as before, except that background work waits while the processor is busier than 60%.",
+  performance: "Keeps the model loaded for 30 minutes after a question, so answers start sooner. Uses more memory.",
+  eco: "No background model work or full reindex, “Hey Lucky” paused, the model let go after a minute (the next question then takes about 12 s).",
+  gaming: "Frees the graphics card: the model is unloaded and nothing runs in the background. The first question after loads it again (about 12 s). Reminders are still sent; Windows may hold them until the game ends.",
+};
 function fill(s) {
   for (const box of document.querySelectorAll("[data-set]")) box.checked = !!s[box.dataset.set];
   const pick = $("#voice-pick");
@@ -189,12 +202,15 @@ function fill(s) {
   $("#tg-disconnect").classList.toggle("hidden", !s.telegram);
   $("#hotkey-now").textContent = "Opens the popup from anywhere: " + s.hotkey;
   $("#model-now").textContent = s.model + " · after changing settings by hand, restart";
+  $("#mode-pick").value = s.mode;
+  $("#mode-help").textContent = (MODE_HELP[s.mode] || "") + (s.mode === "auto" ? " Now: " + s.mode_now[0].toUpperCase() + s.mode_now.slice(1) + "." : "");
   $("#mic-error").textContent = s.mic_error || "";
   $("#mic-error").classList.toggle("hidden", !s.mic_error);
 }
 $("#open-settings").onclick = () => showSettings(true);
 document.querySelectorAll("[data-set]").forEach((box) => (box.onchange = () => api().set(box.dataset.set, box.checked).then(fill)));
 $("#voice-pick").onchange = (e) => api().set("voice", e.target.value).then(fill);
+$("#mode-pick").onchange = (e) => api().set("mode", e.target.value).then(fill);
 document.querySelectorAll("[data-do]").forEach((b) => (b.onclick = () => {
   api().do(b.dataset.do);
   if (b.dataset.do === "telegram") LL.toast("A window opened: follow its steps, then come back here.");

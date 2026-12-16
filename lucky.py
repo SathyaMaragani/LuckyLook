@@ -62,6 +62,7 @@ import webview  # noqa: E402
 import agent  # noqa: E402
 import events  # noqa: E402
 import memory  # noqa: E402
+import modes  # noqa: E402
 import pc_events  # noqa: E402
 import permissions  # noqa: E402
 import settings  # noqa: E402
@@ -83,6 +84,7 @@ REINDEX_HOURS = 6  # a full pass of all drives this often (and from the tray men
 LIVE = False  # True: also watch for changes, so a file you save, rename or delete shows up within LIVE_SECONDS.
 LIVE_SECONDS = 5  # Costs a little CPU all the time, noticeable on battery.
 IDLE_MINUTES = 2  # pictures get described (graphics card busy) only after this long without mouse or keyboard
+MAX_DEFER = settings.MAX_DEFER_HOURS * 3600
 REMIND_CHECK = 300  # seconds: reminders also checked this often, in case the PC slept without Windows saying so
 KEEP_HISTORY = 12  # messages of earlier conversation sent along with each question
 APPROVAL_SECONDS = 300  # an Allow/Deny card left unanswered this long counts as Deny
@@ -468,10 +470,11 @@ class Lucky:
         self.fullscreen, self.listen_where, self.spoken_turn = False, "popup", False
         voice.VOICE = self.prefs.get("voice", voice.VOICE)  # chosen on the Settings page
         settings.ONLINE = self.prefs.get("online", settings.ONLINE)
+        modes.start(self.prefs.get("mode", settings.MODE))
         self.mic_error = ""  # why "Hey Lucky" couldn't start, for the Settings page
         self.widget_on = self.prefs.get("tab", self.widget_on)
         self.voice = voice.Voice(on_wake=lambda: self.q.put(("wake", None)), on_heard=self.heard,
-                                 on_level=self.level, paused=lambda: self.fullscreen)
+                                 on_level=self.level, paused=lambda: self.fullscreen or not modes.get("voice"))
         self.api = api = Api(self)
         self.popup = webview.create_window("LuckyLook", html=page("popup"), js_api=api, width=POPUP[0], height=POPUP[1],
                                            hidden=True, frameless=True, easy_drag=False, on_top=True,
@@ -513,7 +516,7 @@ class Lucky:
             return
         threading.Thread(target=self.index_loop, daemon=True).start()
         self.tray = Tray(self.q)
-        self.tray.ticked = lambda kind: kind == "wake" and self.prefs["wake"]
+        self.tray.ticked = lambda kind: (kind == "wake" and self.prefs["wake"]) or kind == f"mode_{modes.CHOSEN}"
         threading.Thread(target=self.remind_loop, daemon=True).start()  # (it needs the tray, for notifications)
         pc_events.register(self.tray.hwnd)  # power, battery, display: Windows tells this window
         if not pc_events.foreground_hook():  # the app in front: on this thread, which pumps messages
@@ -532,13 +535,16 @@ class Lucky:
         changes = indexer.Watcher(indexer.ROOTS) if LIVE else None  # before the pass, so changes during it count
         next_full = indexer.last_full() + REINDEX_HOURS * 3600
         meaning = pictures = True  # documents may need meaning vectors, pictures descriptions (each says when done)
-        meaning_retry = picture_retry = 0
+        meaning_retry = picture_retry = held = 0
         try:
             indexer.migrate_paths()  # once, after an update: the fast filename search (a minute or so)
         except Exception as e:
             print(f"index upgrade: {e!r}", flush=True)
         while True:
-            if self.reindex.is_set() or time.time() >= next_full:
+            due = time.time() >= next_full
+            held = held or (due and not modes.get("full_pass") and time.time())  # since when Eco or Gaming held it back
+            if self.reindex.is_set() or due and (modes.get("full_pass") or time.time() - held >= MAX_DEFER):
+                held = 0
                 self.reindex.clear()
                 meaning = pictures = True
                 next_full = time.time() + REINDEX_HOURS * 3600
@@ -566,17 +572,22 @@ class Lucky:
                         changes.give_back(paths)
                     except Exception as e:
                         print(f"live index error: {e}", flush=True)
-            if meaning and time.time() >= meaning_retry:
+            embed = meaning and time.time() >= meaning_retry
+            describe = not embed and pictures and time.time() >= picture_retry and idle() and plugged_in()
+            if not (embed or describe) or not modes.get("background") or not cpu_free(modes.get("cpu_busy")):
+                continue  # nothing to do; or Eco, Gaming, or the PC is busy: the model stays out of it for now
+            batch = modes.get("batch")
+            if embed:
                 try:
-                    meaning = indexer.embed_some() > 0
+                    meaning = indexer.embed_some(max(1, int(256 * batch))) > 0
                 except RuntimeError:  # index busy (by hand): next time
                     pass
                 except Exception as e:  # e.g. Ollama busy or restarting, or the model isn't downloaded yet
                     print(f"meaning index error: {e} (retrying in a minute)", flush=True)
                     meaning_retry = time.time() + 60
-            elif pictures and time.time() >= picture_retry and idle() and plugged_in():
+            else:
                 try:
-                    pictures = indexer.describe_some(tools_local.look_at_image) > 0
+                    pictures = indexer.describe_some(tools_local.look_at_image, max(1, int(3 * batch))) > 0
                     meaning = True  # the new descriptions get meaning vectors too
                 except RuntimeError:  # index busy (by hand): next time
                     pass
@@ -639,9 +650,9 @@ class Lucky:
         while True:
             ctypes.windll.shell32.SHQueryUserNotificationState(ctypes.byref(state))
             self.fullscreen = state.value in (2, 3, 4)  # full-screen app, full-screen game, presentation
-            if self.fullscreen != getattr(self, "_fullscreen_told", None):
-                self._fullscreen_told = self.fullscreen
-                events.publish("fullscreen", on=self.fullscreen)
+            if state.value != getattr(self, "_fullscreen_told", None):
+                self._fullscreen_told = state.value
+                events.publish("fullscreen", on=self.fullscreen, state=state.value)
             gone = not self.widget_on or self.fullscreen
             if gone != self.tab_gone or self.tab_at is None:
                 self.tab_gone = gone
@@ -907,6 +918,11 @@ class Lucky:
     def level(self, x):
         self.js(self.listen_where, "LL.listening(true, 'Understanding…')" if x < 0 else f"LL.level({x:.2f})")
 
+    def choose_mode(self, name):
+        modes.choose(name)
+        self.prefs["mode"] = name
+        save_prefs(self.prefs)
+
     def set_wake(self, on):
         self.prefs["wake"] = on
         save_prefs(self.prefs)
@@ -1043,7 +1059,7 @@ class Api:
                 print(f"telegram: {e!r}", flush=True)
         return {"speak": p["speak"], "wake": p["wake"], "voice": voice.VOICE, "voices": VOICES, "tab": self._l.widget_on,
                 "hotkey": HOTKEY, "model": settings.MODEL, "telegram": linked, "telegram_name": name,
-                "online": settings.ONLINE, "mic_error": self._l.mic_error}
+                "online": settings.ONLINE, "mic_error": self._l.mic_error, "mode": modes.CHOSEN, "mode_now": modes.CURRENT}
 
     def set(self, name, value):
         """Changes one setting from the Settings page; returns them all again."""
@@ -1061,6 +1077,8 @@ class Api:
             p["tab"] = self._l.widget_on = bool(value)  # tab_loop moves the tab within a second
         elif name == "online":
             p["online"] = settings.ONLINE = bool(value)
+        elif name == "mode":
+            self._l.choose_mode(value)
         else:
             raise ValueError(f"no setting {name!r}")
         save_prefs(p)
@@ -1194,6 +1212,7 @@ SETTINGS = {  # tray menu choices that the pump thread carries out
     "reindex": lambda p: p.reindex.set(),  # index_loop starts a full pass within a few seconds
     "wake": lambda p: p.set_wake(not p.prefs["wake"]),
     "telegram": lambda p: p.connect_telegram(),
+    **{f"mode_{m}": (lambda m: lambda p: p.choose_mode(m))(m) for m in ("auto", "balanced", "performance", "eco", "gaming")},
 }
 
 
@@ -1213,6 +1232,17 @@ def idle():
 class SYSTEM_POWER_STATUS(ctypes.Structure):
     _fields_ = [("ac", ctypes.c_ubyte), ("flag", ctypes.c_ubyte), ("percent", ctypes.c_ubyte), ("saver", ctypes.c_ubyte),
                 ("life", wintypes.DWORD), ("full_life", wintypes.DWORD)]
+
+
+def cpu_free(limit, seconds=0.5):
+    """Is the PC's processor under limit % right now (None: don't check)? Measured only when about to start model
+    work, never in between."""
+    if limit is None:
+        return True
+    i0, t0 = cpu_times()
+    time.sleep(seconds)
+    i1, t1 = cpu_times()
+    return t1 <= t0 or 100 * (1 - (i1 - i0) / (t1 - t0)) < limit
 
 
 def plugged_in():
@@ -1264,6 +1294,9 @@ class Tray:
     MENU = [(1, f"Open LuckyLook\t{HOTKEY}", "toggle"), (9, "Open LuckyLook app", "app"),
             (10, 'Listen for "Hey Lucky"', "wake"), (11, "Connect Telegram…", "telegram"),
             (2, "Show or hide the top tab", "widget"), (0, None, None),
+            (12, "Mode: Auto", "mode_auto"), (13, "Mode: Balanced", "mode_balanced"),
+            (14, "Mode: Performance", "mode_performance"), (15, "Mode: Eco", "mode_eco"), (16, "Mode: Gaming", "mode_gaming"),
+            (0, None, None),
             (8, "Reindex now", "reindex"), (4, "About me…", "aboutme"), (5, "Private folders and windows…", "private"),
             (6, "Change hotkey…", "hotkey"), (7, "Restart LuckyLook (applies settings)", "restart"), (0, None, None),
             (3, "Quit LuckyLook", "quit")]
