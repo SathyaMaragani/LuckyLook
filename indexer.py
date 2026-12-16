@@ -99,6 +99,39 @@ def connect():
     return con
 
 
+PATHS_V2 = [  # version 2 of index.db
+    "create virtual table if not exists paths using fts5(path, content='files', content_rowid='id', tokenize='trigram')",
+    "create trigger if not exists files_ai after insert on files begin "
+    "insert into paths(rowid, path) values (new.id, new.path); end",
+    "create trigger if not exists files_ad after delete on files begin "
+    "insert into paths(paths, rowid, path) values ('delete', old.id, old.path); end",
+    "create trigger if not exists files_au after update of path on files begin "
+    "insert into paths(paths, rowid, path) values ('delete', old.id, old.path); "
+    "insert into paths(rowid, path) values (new.id, new.path); end",
+    "insert into paths(paths) values ('rebuild')",
+    "pragma user_version = 2",
+]
+
+
+def migrate_paths():
+    """Version 2: a trigram index of every file's path, so find_files finds "resume" in milliseconds instead of reading
+    all 1.5 million paths (about 0.4 GB and a minute per 1.5 million files, once). Run by the background indexer, never
+    by a question: until it's done, find_files searches the old way. All or nothing, in one transaction. Going back to
+    v1.6 needs nothing: its code ignores the table, and the triggers keep it right."""
+    with contextlib.closing(connect()) as con:
+        if con.execute("pragma user_version").fetchone()[0] >= 2:
+            return
+        con.execute("begin immediate")  # one builder at a time
+        try:
+            if con.execute("pragma user_version").fetchone()[0] < 2:
+                for sql in PATHS_V2:
+                    con.execute(sql)
+            con.commit()
+        except BaseException:
+            con.rollback()
+            raise
+
+
 def private(path):
     """True for anything inside a PRIVATE folder, however the path is written (case, slashes, .., short names, links)."""
     try:
@@ -219,6 +252,7 @@ def exclusive():
 
 def index(roots=None, log=print):
     """Full pass: updates index.db for these folders (all drives in ROOTS by default)."""
+    migrate_paths()
     with exclusive():
         _index(roots or ROOTS, log)
 

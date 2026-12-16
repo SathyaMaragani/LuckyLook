@@ -25,8 +25,34 @@ from ctypes import wintypes
 from pathlib import Path
 
 HERE = Path(__file__).parent
+LOG = HERE / "lucky.log"
+LOG_BYTES = 1_000_000  # at start, a longer log is cut to its last quarter
+
+
+class Stamped:
+    """lucky.log with the date and time at the start of every line."""
+    def __init__(self, f):
+        self.f, self.fresh = f, True
+
+    def write(self, s):
+        for part in s.splitlines(keepends=True):
+            if self.fresh:
+                self.f.write(time.strftime("%Y-%m-%d %H:%M:%S "))
+            self.f.write(part)
+            self.fresh = part.endswith("\n")
+        return len(s)
+
+    def flush(self):
+        self.f.flush()
+
+    def __getattr__(self, name):  # encoding, fileno, isatty…: the file's own
+        return getattr(self.f, name)
+
+
 if sys.stderr is None:  # pythonw has no console
-    sys.stdout = sys.stderr = open(HERE / "lucky.log", "a", encoding="utf-8", buffering=1)
+    if LOG.exists() and LOG.stat().st_size > LOG_BYTES:
+        LOG.write_bytes(LOG.read_bytes()[-LOG_BYTES // 4:])
+    sys.stdout = sys.stderr = Stamped(open(LOG, "a", encoding="utf-8", buffering=1))
 # numpy's maths library reserves memory for a thread per CPU core (500 MB on 16 threads); LuckyLook's sums are tiny
 os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
 
@@ -49,6 +75,7 @@ LIVE = False  # True: also watch for changes, so a file you save, rename or dele
 LIVE_SECONDS = 5  # Costs a little CPU all the time, noticeable on battery.
 IDLE_MINUTES = 2  # pictures get described (graphics card busy) only after this long without mouse or keyboard
 KEEP_HISTORY = 12  # messages of earlier conversation sent along with each question
+APPROVAL_SECONDS = 300  # an Allow/Deny card left unanswered this long counts as Deny
 WIDGET = True  # tab hanging off the top of the screen: hover pulls it down, click opens the popup (/widget hides it)
 PEEK = 5  # pixels of the tab left on screen while it's tucked away
 POPUP = (860, 600)  # width, height (at 100% screen scale)
@@ -252,16 +279,18 @@ def list_chats():
     return out
 
 
-ACTIONS = {"open_item", "open_app", "open_website", "close_app", "move_item", "create_folder", "write_file", "edit_file",
-           "run_command", "recycle_item", "send_message", "call", "telegram_download", "pc_controls", "remind_me",
-           "remember"}
+ACTIONS = {name for name, risk in agent.RISK.items() if risk in ("act", "local")}  # tools that change something
 RECORD = re.compile(r"\n\n⟨(done|nothing was done)[^⟩]*⟩$")
 
 
-def record(done):
+def record(done, not_done=()):
     """A note kept with each saved answer of what was really done, for the model only (the page hides it). Without it,
-    an answer that only said "I'll send that" looked done, and the next question could do it again."""
-    return f"\n\n⟨done: {'; '.join(done)}⟩" if done else "\n\n⟨nothing was done this turn⟩"
+    an answer that only said "I'll send that" looked done, and the next question could do it again. done: actions
+    that ran; not_done: ones that were denied, refused or stopped (so the model doesn't think they happened)."""
+    tail = f"; not done: {'; '.join(not_done)}" if not_done else ""
+    if done:
+        return f"\n\n⟨done: {'; '.join(done)}{tail}⟩"
+    return f"\n\n⟨nothing was done this turn{': ' + '; '.join(not_done) if not_done else ''}⟩"
 
 
 def turns(messages):
@@ -428,6 +457,8 @@ class Lucky:
             self.prefs = {"speak": True, "wake": voice.WAKE_WORD}
         self.fullscreen, self.listen_where, self.spoken_turn = False, "popup", False
         voice.VOICE = self.prefs.get("voice", voice.VOICE)  # chosen on the Settings page
+        agent.ONLINE = self.prefs.get("online", agent.ONLINE)
+        self.mic_error = ""  # why "Hey Lucky" couldn't start, for the Settings page
         self.widget_on = self.prefs.get("tab", self.widget_on)
         self.voice = voice.Voice(on_wake=lambda: self.q.put(("wake", None)), on_heard=self.heard,
                                  on_level=self.level, paused=lambda: self.fullscreen)
@@ -486,6 +517,10 @@ class Lucky:
         next_full = indexer.last_full() + REINDEX_HOURS * 3600
         meaning = pictures = True  # documents may need meaning vectors, pictures descriptions (each says when done)
         meaning_retry = picture_retry = 0
+        try:
+            indexer.migrate_paths()  # once, after an update: the fast filename search (a minute or so)
+        except Exception as e:
+            print(f"index upgrade: {e!r}", flush=True)
         while True:
             if self.reindex.is_set() or time.time() >= next_full:
                 self.reindex.clear()
@@ -718,7 +753,7 @@ class Lucky:
             history = self.history
         else:
             history = json.loads(chat_file(cid).read_text(encoding="utf-8"))["messages"] if chat_file(cid).exists() else []
-        text, sent, steps, done, start = [""], [0.0], [], [], time.time()
+        text, sent, steps, done, not_done, start = [""], [0.0], [], [], [], time.time()
 
         def on_text(t):
             text[0] += t
@@ -734,7 +769,12 @@ class Lucky:
         def on_result(name, out):
             self.js(where, f"LL.stepDone({json.dumps(result_text(name, out))})")
             if name in ACTIONS:
-                done.append(f"{name}: {out.splitlines()[0][:100] if out else 'done'}")
+                status = getattr(out, "status", "ok")
+                first = out.splitlines()[0][:100] if out else ""
+                if status in ("ok", "allowed"):
+                    done.append(f"{name}: {first or 'done'}")
+                else:
+                    not_done.append(f"{name} ({status})")
 
         note = ""
         try:
@@ -745,7 +785,7 @@ class Lucky:
         except Exception as e:
             reply, note = text[0], f"⚠ {e}"
         if reply.strip():
-            history = history + [{"role": "user", "content": question}, {"role": "assistant", "content": reply + record(done)}]
+            history = history + [{"role": "user", "content": question}, {"role": "assistant", "content": reply + record(done, not_done)}]
             if where == "popup":
                 self.history = history[-KEEP_HISTORY:]
                 CHAT.write_text(json.dumps(self.history, ensure_ascii=False), encoding="utf-8")  # back after a restart
@@ -773,9 +813,14 @@ class Lucky:
         self.js(where, f"LL.confirm({json.dumps(cid)}, {json.dumps(card)})")
         if self.spoken_turn:  # asked by voice: ask by voice too ("yes" / "no"); the card still works
             threading.Thread(target=self.confirm_by_voice, args=(where, cid, first), daemon=True).start()
+        asked_at = time.time()
         while not done.wait(0.2):
             if self.stop.is_set():
                 answer.append(False)
+                break
+            if time.time() - asked_at > APPROVAL_SECONDS:  # an Allow given much later wouldn't fit what's happening now
+                answer.append(False)
+                self.js(where, f"LL.expired({json.dumps(cid)})")
                 break
         del self.waiting[cid]
         return answer[0]
@@ -830,11 +875,15 @@ class Lucky:
     def set_wake(self, on):
         self.prefs["wake"] = on
         save_prefs(self.prefs)
+        self.mic_error = ""
         try:
             self.voice.wake(on)
         except Exception as e:  # no microphone, or the models aren't downloaded: LuckyLook works without it
             print(f"wake word: {e!r}", flush=True)
             self.prefs["wake"] = False
+            self.mic_error = ("The microphone couldn't be opened. Check Windows Settings › Privacy & security › "
+                              "Microphone: “Microphone access” and “Let desktop apps access your microphone” must be on."
+                              if "PortAudio" in repr(e) else f"“Hey Lucky” couldn't start: {e}")
 
     def stats(self):
         now = time.time()
@@ -957,7 +1006,8 @@ class Api:
             except Exception as e:  # e.g. offline: still shows as connected
                 print(f"telegram: {e!r}", flush=True)
         return {"speak": p["speak"], "wake": p["wake"], "voice": voice.VOICE, "voices": VOICES, "tab": self._l.widget_on,
-                "hotkey": HOTKEY, "model": agent.MODEL, "telegram": linked, "telegram_name": name}
+                "hotkey": HOTKEY, "model": agent.MODEL, "telegram": linked, "telegram_name": name,
+                "online": agent.ONLINE, "mic_error": self._l.mic_error}
 
     def set(self, name, value):
         """Changes one setting from the Settings page; returns them all again."""
@@ -973,6 +1023,8 @@ class Api:
             self._l.voice.tts = None  # the next answer loads the new voice
         elif name == "tab":
             p["tab"] = self._l.widget_on = bool(value)  # tab_loop moves the tab within a second
+        elif name == "online":
+            p["online"] = agent.ONLINE = bool(value)
         else:
             raise ValueError(f"no setting {name!r}")
         save_prefs(p)

@@ -6,9 +6,11 @@ That asks for an app id from my.telegram.org, then your phone number and the cod
 session file (telegram.session) here: it lets LuckyLook use your Telegram, so it never leaves this PC.
 """
 import asyncio
+import contextlib
 import datetime
 import difflib
 import json
+import os
 import re
 import threading
 import time
@@ -220,13 +222,34 @@ def find_chat(chat):
     return run(find(chat))
 
 
-_sent = []  # when messages were sent through the API, for SENDS_PER_HOUR
+_sent = []  # when messages were sent through the API, for SENDS_PER_HOUR; kept in telegram.json across restarts
+_sent_loaded = False
+
+
+def sent_times():
+    """The send times of the last hour, from telegram.json the first time (so restarting doesn't reset the limit)."""
+    global _sent_loaded
+    if not _sent_loaded:
+        _sent_loaded = True
+        with contextlib.suppress(OSError, ValueError):
+            _sent[:] = json.loads(KEYS.read_text(encoding="utf-8")).get("sent", [])
+    now = time.time()
+    _sent[:] = [t for t in _sent if 0 <= now - t < 3600]
+    return _sent
+
+
+def save_sent():
+    with contextlib.suppress(OSError, ValueError):  # only once connected: telegram.json holds the app id
+        keys = json.loads(KEYS.read_text(encoding="utf-8"))
+        tmp = KEYS.with_suffix(".tmp")  # a crash mid-write must not lose the login
+        tmp.write_text(json.dumps({**keys, "sent": sent_times()}), encoding="utf-8")
+        os.replace(tmp, KEYS)
 
 
 def send_limit():
     """None if another message may go now, else why not (and when it may)."""
     now = time.time()
-    _sent[:] = [t for t in _sent if now - t < 3600]
+    sent_times()
     if len(_sent) < SENDS_PER_HOUR:
         return None
     wait = int((_sent[0] + 3600 - now) / 60) + 1
@@ -240,8 +263,9 @@ def send(entity, text):
 
     async def go():
         await (await client()).send_message(entity, text)
+    _sent.append(time.time())  # counted before sending: a send that fails halfway still counts
+    save_sent()
     run(go())
-    _sent.append(time.time())
 
 
 _me = ""
@@ -282,7 +306,7 @@ def login():
     hint = " (Enter: the one you gave before)" if old else ""
     api_id = int(input(f"api_id{hint}: ").strip() or old.get("api_id", 0))
     api_hash = input(f"api_hash{hint}: ").strip() or old.get("api_hash", "")
-    KEYS.write_text(json.dumps({"api_id": api_id, "api_hash": api_hash}), encoding="utf-8")
+    KEYS.write_text(json.dumps({"api_id": api_id, "api_hash": api_hash, "sent": old.get("sent", [])}), encoding="utf-8")
     SESSION.with_suffix(".session").unlink(missing_ok=True)  # a login that didn't finish before: start clean
     print("\nNow your phone number with the country code (like +91 98765 43210), then the code Telegram sends you"
           " (in the Telegram app, not by SMS). If you use a cloud password, it asks for that too.\n")

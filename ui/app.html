@@ -25,9 +25,13 @@
         <h2>Settings</h2>
         <section class="card">
           <h4><i class="ic ic-mic"></i>Voice</h4>
-          <label class="opt"><span><b>Listen for “Hey Lucky”</b><small>The mic stays open while this is on; Windows shows its mic icon.</small></span><input type="checkbox" class="switch" data-set="wake"></label>
+          <label class="opt"><span><b>Listen for “Hey Lucky”</b><small>The mic stays open while this is on; Windows shows its mic icon.</small><small class="warn hidden" id="mic-error"></small></span><input type="checkbox" class="switch" data-set="wake"></label>
           <label class="opt"><span><b>Speak answers</b><small>Spoken questions get a spoken answer too (off: text only).</small></span><input type="checkbox" class="switch" data-set="speak"></label>
           <div class="opt"><span><b>Voice</b><small>All run on this PC.</small></span><span class="row-btns"><select id="voice-pick"></select><button class="btn" data-do="hear">Hear it</button></span></div>
+        </section>
+        <section class="card">
+          <h4><i class="ic ic-globe"></i>Internet</h4>
+          <label class="opt"><span><b>Answers from the internet</b><small>Weather, web searches, reading web pages, and searching websites. Off: LuckyLook looks nothing up online, so your words stay on this PC (Telegram, if connected, still works, and it can still open a website you name).</small></span><input type="checkbox" class="switch" data-set="online"></label>
         </section>
         <section class="card">
           <h4><i class="ic ic-chat"></i>Telegram</h4>
@@ -185,6 +189,8 @@ function fill(s) {
   $("#tg-disconnect").classList.toggle("hidden", !s.telegram);
   $("#hotkey-now").textContent = "Opens the popup from anywhere: " + s.hotkey;
   $("#model-now").textContent = s.model + " · after changing settings by hand, restart";
+  $("#mic-error").textContent = s.mic_error || "";
+  $("#mic-error").classList.toggle("hidden", !s.mic_error);
 }
 $("#open-settings").onclick = () => showSettings(true);
 document.querySelectorAll("[data-set]").forEach((box) => (box.onchange = () => api().set(box.dataset.set, box.checked).then(fill)));

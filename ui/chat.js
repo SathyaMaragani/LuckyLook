@@ -78,11 +78,12 @@ LL.confirm = function (id, html) {
   const row = card.appendChild(el("div", "buttons"));
   const yes = row.appendChild(el("button", "btn primary", "Allow"));
   const no = row.appendChild(el("button", "btn", "Deny"));
-  const decide = (ok, said) => {
+  const decide = (ok, said, expired) => {
     if (!row.isConnected) return;
     if (!said) api().decide(id, ok);
     row.remove();
-    card.append(el("div", "verdict", (ok ? "✓ Allowed" : "Not allowed") + (said ? " (you said so)" : "")));
+    card.append(el("div", "verdict", expired ? "Not done: no answer for 5 minutes, so this was cancelled"
+      : (ok ? "✓ Allowed" : "Not allowed") + (said ? " (you said so)" : "")));
     turn && (turn.label.textContent = ok ? "Working" : "Thinking");
   };
   cards[id] = decide;
@@ -126,6 +127,7 @@ LL.fail = function (text) {
 // ---------- voice ----------
 const cards = {};
 LL.decided = (id, ok) => cards[id] && cards[id](ok, true);  // answered "yes" / "no" out loud
+LL.expired = (id) => cards[id] && cards[id](false, true, true);  // unanswered too long: an old Allow never runs
 LL.listening = function (on, label) {
   const q = $("#q");
   q.dataset.placeholder ??= q.placeholder;

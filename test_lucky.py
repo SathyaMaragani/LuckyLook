@@ -23,6 +23,8 @@ import agent
 import indexer
 import lucky
 
+agent.AUDIT = Path(tempfile.mkdtemp()) / "audit.jsonl"  # the self-check's actions never land in the real record
+
 with tempfile.TemporaryDirectory() as tmp:
     tmp = Path(tmp)
     indexer.DB = tmp / "test.db"
@@ -437,7 +439,7 @@ import tg  # noqa: E402
 with tempfile.TemporaryDirectory() as td:
     real_prefs, lucky.PREFS = lucky.PREFS, Path(td, "prefs.json")
     shh = types.SimpleNamespace(shut_up=lambda: None, tts="loaded")
-    fake = types.SimpleNamespace(prefs={"speak": True, "wake": False}, voice=shh, widget_on=True,
+    fake = types.SimpleNamespace(prefs={"speak": True, "wake": False}, voice=shh, widget_on=True, mic_error="",
                                  set_wake=lambda on: fake.prefs.__setitem__("wake", on))
     page_api, real_voice = lucky.Api(fake), voice.VOICE
     real_connected, tg.connected = tg.connected, lambda: False  # the test never touches a real Telegram login
@@ -445,6 +447,8 @@ with tempfile.TemporaryDirectory() as td:
     assert s["voice"] == "bf_emma" and voice.VOICE == "bf_emma" and shh.tts is None and not s["telegram"] in (None,)
     assert page_api.set("speak", False)["speak"] is False and page_api.set("tab", False)["tab"] is False
     assert json.loads(lucky.PREFS.read_text()) == {"speak": False, "wake": False, "voice": "bf_emma", "tab": False}
+    assert page_api.set("online", False)["online"] is False and agent.ONLINE is False
+    assert page_api.set("online", True)["online"] is True and agent.ONLINE is True
     for bad in (("voice", "zz_nobody"), ("hack", 1)):
         with contextlib.suppress(ValueError):
             page_api.set(*bad)
@@ -462,6 +466,9 @@ doc = types.SimpleNamespace(id=7, out=False, date=dt, message="the bill\nis here
                             media=True, photo=None, video=None, voice=None, audio=None, sticker=None,
                             file=types.SimpleNamespace(name="bill.pdf", size=2_100_000))
 assert tg.line(doc).startswith("[7] ") and tg.line(doc).endswith(" Ravi: the bill is here [document: bill.pdf, 2.1 MB]")
+real_keys_file, tg.KEYS = tg.KEYS, Path(tempfile.mkdtemp()) / "telegram.json"  # never the real login
+tg.KEYS.write_text(json.dumps({"api_id": 1, "api_hash": "x"}), encoding="utf-8")
+tg._sent_loaded = True
 tg._sent[:] = [time.time() - 3700] + [time.time() - 60] * (tg.SENDS_PER_HOUR - 1)  # one is over an hour old
 assert tg.send_limit() is None
 tg._sent.append(time.time())
@@ -470,8 +477,12 @@ real_find, tg.find_chat = tg.find_chat, lambda to: ("entity", "Yeshwanth KL")
 real_conn, tg.connected = tg.connected, lambda: True
 assert agent.send_message("Yeshwanth", "hi").endswith(", so nothing was sent")  # over the limit: not even asked
 tg.find_chat, tg.connected = real_find, real_conn
+tg.save_sent()
 tg._sent.clear()
-real_keys_file, tg.KEYS = tg.KEYS, Path(tempfile.gettempdir()) / "no-such-telegram.json"
+tg._sent_loaded = False  # as after a restart: the limit still counts the last hour's sends
+assert "in the last hour" in tg.send_limit() and json.loads(tg.KEYS.read_text())["api_hash"] == "x"
+tg._sent.clear()
+tg.KEYS = Path(tempfile.gettempdir()) / "no-such-telegram.json"
 assert agent.run_tool("telegram_chats", {}).startswith("error: Telegram isn't connected yet")
 tg.KEYS = real_keys_file
 real_keys, agent.keys = agent.keys, lambda *p: (_ for _ in ()).throw(AssertionError("typed into the wrong window"))
@@ -574,6 +585,164 @@ assert agent.web_search("python") == "Download Python\nhttps://www.python.org/do
 agent.fetch = lambda url, timeout=15: "<html><head><title>t</title></head><script>x()</script><p>Hello &amp; <b>bye</b></p></html>"
 assert agent.read_webpage("https://93.184.216.34/") == "Hello & bye"
 assert all(agent.read_webpage(u).startswith("only") for u in ["http://localhost:11434/", "http://192.168.1.1/", "file:///C:/x"])
+bing = ('<li class="b_algo"><h2><a href="https://www.bing.com/ck/a?!&amp;p=1&amp;u=a1aHR0cHM6Ly93d3cucHl0aG9uLm9yZy8&amp;ntb=1">'
+        'Welcome to <strong>Python.org</strong></a></h2><p class="b_lineclamp2">The mission &amp; more</p></li>')
+agent.fetch = lambda url, timeout=15: "<html>please solve this puzzle</html>" if "duckduckgo" in url else bing
+assert agent.web_search("python") == "Welcome to Python.org\nhttps://www.python.org/\nThe mission & more"  # Bing steps in
 agent.fetch = real_fetch
 assert {"weather", "web_search", "read_webpage"} <= set(agent.FUNCS) and "never open a browser to answer" in agent.system_prompt()
+
+# ---- v1.7: every connection the internet tools make goes to a public address, redirects included ----
+import http.server  # noqa: E402
+hops = []
+
+
+class Redirect(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):  # "a public page" that sends the reader on to this PC (Ollama's port)
+        hops.append(self.path)
+        self.send_response(302)
+        self.send_header("Location", "http://localhost:11434/api/tags")
+        self.end_headers()
+
+    def log_message(self, *a):
+        pass
+
+
+server = http.server.HTTPServer(("127.0.0.1", 0), Redirect)
+threading.Thread(target=server.serve_forever, daemon=True).start()
+real_public = agent.public_ip
+agent.public_ip = lambda host: "127.0.0.1" if host == "127.0.0.1" else real_public(host)  # pretend the first is public
+try:
+    agent.fetch(f"http://127.0.0.1:{server.server_port}/page")
+    raise AssertionError("followed a redirect to this PC")
+except urllib.error.URLError as e:
+    assert isinstance(e.reason, agent.NotPublic) and hops == ["/page"], (e, hops)
+agent.public_ip = real_public
+server.shutdown()
+for host in ["localhost", "127.0.0.1", "::1", "192.168.1.1", "10.0.0.5", "169.254.1.1"]:
+    with contextlib.suppress(agent.NotPublic):
+        agent.public_ip(host)
+        raise AssertionError(f"{host} counted as public")
+assert agent.public_ip("93.184.216.34") == "93.184.216.34"
+
+# ---- v1.7: typed outcomes, the Online switch, checked arguments, the audit record ----
+real_confirm = agent.CONFIRM
+agent.CONFIRM = lambda text: False
+with tempfile.TemporaryDirectory() as t2:
+    f = Path(t2, "x.txt")
+    f.write_text("x")
+    r = agent.run_tool("recycle_item", {"path": str(f)})
+    assert r == agent.NO and r.status == "denied" and f.exists()
+    r = agent.run_tool("create_folder", {"path": t2})  # already there: stops before asking
+    assert r.status == "not done" and "already exists" in r
+    agent.CONFIRM = lambda text: True
+    r = agent.run_tool("create_folder", {"path": str(Path(t2, "new"))})
+    assert r.status == "allowed" and Path(t2, "new").is_dir()
+    lines = [json.loads(x) for x in agent.AUDIT.read_text(encoding="utf-8").splitlines()]
+    assert lines[-1]["tool"] == "create_folder" and lines[-1]["status"] == "allowed" and lines[-1]["asked"][0]["allowed"]
+    assert lines[-3]["status"] == "denied" and lines[-3]["asked"] == [{"what": f"send {f} to the Recycle Bin", "allowed": False}]
+    agent.CONFIRM = lambda text: True
+    r = agent.run_tool("write_file", {"path": str(Path(t2, "secret.txt")), "text": "the secret words"})
+    assert r.status == "allowed" and "the secret words" not in agent.AUDIT.read_text(encoding="utf-8")  # never contents
+agent.CONFIRM = real_confirm
+assert agent.run_tool("read_file", {"path": "x", "colour": "red"}).status == "error"  # an invented argument
+assert "needs path" in agent.run_tool("read_file", {}) and agent.run_tool("nope", {}).status == "error"
+assert agent.run_tool("list_dir", {"path": tempfile.gettempdir()}).status == "ok"
+# after Allow, an action that still didn't happen is "failed", never "allowed" (each way the actions say so)
+for said in ["you switched to another window, so nothing was sent", "the message is typed in Telegram, not sent",
+             "couldn't bring WhatsApp back to the front, so no call was made", "clicked it, but no call appeared: the call didn't start.",
+             "asked Chrome to close, but it's still running (2 of 9 processes)", "still running after 60 seconds, so it was stopped",
+             "couldn't delete it", "couldn't move the old file to the Recycle Bin, so nothing was written",
+             "couldn't move the old version to the Recycle Bin, so nothing was changed", "x already exists, so nothing was moved",
+             "Blender didn't open"]:
+    assert agent.FAILED.search(said), said
+assert not any(agent.FAILED.search(t) for t in ["sent to the Recycle Bin", "opened youtube.com (couldn't read YouTube's results, so "
+                                                 "they're shown instead of playing one)", "sent to Ravi", "created C:\\x"])
+real_bin, agent.to_recycle_bin = agent.to_recycle_bin, lambda p: True  # True: it failed
+agent.CONFIRM = lambda text: True
+with tempfile.TemporaryDirectory() as t2:
+    Path(t2, "x.txt").write_text("x")
+    r = agent.run_tool("recycle_item", {"path": str(Path(t2, "x.txt"))})
+    assert r.status == "failed" and Path(t2, "x.txt").exists(), r
+agent.to_recycle_bin, agent.CONFIRM = real_bin, real_confirm
+agent.ONLINE = False
+for name, args in [("weather", {"place": "x"}), ("web_search", {"query": "x"}), ("read_webpage", {"url": "https://x.org"}),
+                   ("open_website", {"url": "youtube", "search": "a song"})]:
+    r = agent.run_tool(name, args)
+    assert r.status == "offline" and r == agent.OFFLINE, (name, r)
+agent.ONLINE = True
+assert set(agent.RISK) == set(agent.FUNCS) and lucky.ACTIONS == {
+    "open_item", "open_app", "open_website", "close_app", "move_item", "create_folder", "write_file", "edit_file",
+    "run_command", "recycle_item", "send_message", "call", "telegram_download", "pc_controls", "remind_me", "remember"}
+assert lucky.record(["a: ok"], ["b (denied)"]) == "\n\n⟨done: a: ok; not done: b (denied)⟩"
+assert lucky.record([], ["b (denied)"]) == "\n\n⟨nothing was done this turn: b (denied)⟩"
+assert lucky.RECORD.search("x" + lucky.record([], ["b (denied)"])) and lucky.RECORD.search("x" + lucky.record(["a"], ["b"]))
+
+# ---- v1.7: words alone never run anything: only a tool call does, and only through run_tool ----
+replies = iter([b'{"message": {"content": "I\'ll delete it now."}}\n', b'{"message": {"content": "Deleting it now!"}}\n'])
+real_urlopen, agent.urllib.request.urlopen = agent.urllib.request.urlopen, lambda req, timeout: io.BytesIO(next(replies))
+real_run, agent.run_tool = agent.run_tool, lambda n, a: (_ for _ in ()).throw(AssertionError("ran a tool from prose"))
+assert agent.ask("delete it", on_text=lambda t: None) == "Deleting it now!"
+agent.urllib.request.urlopen, agent.run_tool = real_urlopen, real_run
+
+# ---- v1.7: an Allow card nobody answers expires as Deny ----
+shown = []
+fake = types.SimpleNamespace(waiting={}, shown=True, spoken_turn=False, stop=threading.Event(), q=queue.Queue(),
+                             js=lambda where, code: shown.append(code))
+lucky.APPROVAL_SECONDS = 0.5
+t = time.time()
+assert lucky.Lucky.confirm(fake, "app", "delete x") is False and time.time() - t < 3
+assert any("LL.expired(" in c for c in shown) and fake.waiting == {}
+lucky.APPROVAL_SECONDS = 300
+
+# ---- v1.7: the trigram index finds exactly what a full scan finds, and an older index gets it once ----
+with tempfile.TemporaryDirectory() as t3:
+    real_db, indexer.DB = indexer.DB, Path(t3) / "old.db"
+    con = sqlite3.connect(indexer.DB)  # an index made before v1.7 (version 1, no paths table)
+    con.executescript("create table files(id integer primary key, path text unique, name text, ext text, size int, "
+                      "mtime real, seen int); pragma user_version = 1;")
+    names = ["C:\\Docs\\Resume 2026.pdf", "C:\\Docs\\my_résumé.docx", "D:\\Work\\100%_done.txt", "D:\\Work\\ab.txt",
+             "D:\\Old\\resume-old.PDF", "E:\\x\\Invoice plumber.pdf"]
+    con.executemany("insert into files(path, name, ext, size, mtime, seen) values (?,?,?,1,1,1)",
+                    [(p, p.rsplit("\\", 1)[1], os.path.splitext(p)[1].lower()) for p in names])
+    con.commit()
+    con.close()
+    v1 = agent.find_files(name="resume")  # before the upgrade: the old search, and nothing gets built by a question
+    with closing(indexer.connect()) as con:
+        assert con.execute("pragma user_version").fetchone()[0] == 1
+        assert not con.execute("select 1 from sqlite_master where name = 'paths'").fetchone()
+    indexer.PATHS_V2.insert(4, "select no_such_function()")  # an upgrade that breaks halfway changes nothing
+    with contextlib.suppress(sqlite3.OperationalError):
+        indexer.migrate_paths()
+        raise AssertionError("the broken upgrade went through")
+    del indexer.PATHS_V2[4]
+    with closing(indexer.connect()) as con:
+        assert con.execute("pragma user_version").fetchone()[0] == 1
+        assert not con.execute("select 1 from sqlite_master where name in ('paths', 'files_ai')").fetchone()
+    indexer.migrate_paths()
+    indexer.migrate_paths()  # a second time does nothing
+    assert sorted(agent.find_files(name="resume").splitlines()) == sorted(v1.splitlines())  # (same dates: any order)
+    with closing(indexer.connect()) as con:
+        assert con.execute("pragma user_version").fetchone()[0] == 2
+        assert con.execute("select count(*) from paths where paths match '\"sume\"'").fetchone()[0] == 2
+        con.execute("insert into files(path, name, ext, size, mtime, seen) values ('F:\\New\\resume.txt','resume.txt','.txt',1,1,1)")
+        con.execute("delete from files where path = 'D:\\Old\\resume-old.PDF'")
+        con.commit()
+
+    def scan(words, under=""):  # what the plain LIKE search (before v1.7) finds, reading every row
+        with closing(sqlite3.connect(indexer.DB)) as c:
+            rows = {p for (p,) in c.execute("select path from files")}
+            for w in words:
+                rows &= {p for (p,) in c.execute("select path from files where path like ? escape '\\'",
+                                                 (f"%{agent.like(w)}%",))}
+            if under:
+                rows &= {p for (p,) in c.execute("select path from files where path like ? escape '\\'",
+                                                 (agent.like(under + "\\") + "%",))}
+        return rows
+    for words, under in [(["resume"], ""), (["RESUME", "pdf"], ""), (["100%", "done"], ""), (["ab"], ""),
+                         (["docs"], "C:\\Docs"), (["plumber", "invoice"], ""), (["zzz"], "")]:
+        found = {line.split("  ")[0] for line in agent.find_files(" ".join(words), under=under).splitlines()[1:]}
+        assert found == scan(words, under), (words, found, scan(words, under))
+    assert "F:\\New\\resume.txt" in agent.find_files(name="resume") and "resume-old" not in agent.find_files(name="resume")
+    indexer.DB = real_db
 print("ok")

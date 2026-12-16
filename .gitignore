@@ -20,3 +20,8 @@ voice-models/
 telegram.session
 telegram.session-journal
 telegram.json
+telegram.tmp
+audit.jsonl
+
+# Benchmark results stay local (docs/v1.7-report.md has the summary)
+benchmarks/results/
