@@ -72,7 +72,7 @@ DESCRIBE = ("Describe this picture in two or three sentences for a search index:
 EMBED_MODEL = "nomic-embed-text"
 MEANING_EXT = {".pdf", ".docx", ".md", ".markdown", ".txt", ".rst", ".pptx", ".odt", ".odp", ".epub", ".rtf", ".doc",
                ".ppt", *IMAGE_EXT}
-OLLAMA_EMBED = "http://localhost:11434/api/embed"
+OLLAMA_EMBED = "http://127.0.0.1:11434/api/embed"  # (127.0.0.1, not localhost: see settings.OLLAMA)
 SECRET = re.compile(r"^(\.env.*|id_rsa.*|id_ed25519.*|.*\.(pem|key|pfx|p12|kdbx|ppk))$", re.I)
 
 LINK_TAGS = {0xA0000003, 0xA000000C}  # junction, symlink: skip to avoid loops

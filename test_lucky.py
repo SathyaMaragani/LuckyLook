@@ -34,6 +34,7 @@ import native  # noqa: E402
 import events as bus  # noqa: E402  (the self-check has its own `events`)
 import pc_events  # noqa: E402
 import modes  # noqa: E402
+import tool_select  # noqa: E402
 import settings  # noqa: E402
 import tools_actions  # noqa: E402
 import tools_chat  # noqa: E402
@@ -1084,6 +1085,36 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as t7:
     for kind in ("power", "fullscreen", "model_busy", "model_idle"):
         bus.unsubscribe(kind, modes._heard); bus.unsubscribe(kind, modes._heard)  # (started twice above)
     lucky.PREFS, modes.CHOSEN, modes.CURRENT = real_prefs, "auto", "balanced"
+
+# ---- v1.8: tool selection (off by default): only the tools that fit, more_tools for the rest, all if it can't tell ----
+bodies, replies = [], iter([])
+def model_turn(req, timeout):
+    bodies.append(json.loads(req.data))
+    return io.BytesIO(next(replies))
+real_urlopen, urllib.request.urlopen = urllib.request.urlopen, model_turn
+real_embed = indexer.embed
+def fake_embed(texts):  # a word-overlap "meaning": enough to rank weather first for a weather question
+    words = ["weather", "rain", "volume", "file", "telegram", "remind"]
+    return [[float(w in t.lower()) + 0.01 for w in words] for t in texts]
+indexer.embed, tool_select._vectors = fake_embed, {}
+replies = iter([b'{"message": {"content": "42."}}\n'])
+agent.ask("what is 6 times 7", on_text=lambda t: None)
+assert bodies[-1]["tools"] == registry.SCHEMAS  # off: every tool, as before
+settings.TOOL_SELECT = True
+replies = iter([b'{"message": {"tool_calls": [{"function": {"name": "more_tools", "arguments": {}}}]}}\n',
+                b'{"message": {"content": "Light rain."}}\n'])
+used = []
+assert agent.ask("will it rain tomorrow?", on_text=lambda t: None, on_tool=lambda n, a: used.append(n)) == "Light rain."
+first = [t["function"]["name"] for t in bodies[-2]["tools"]]
+assert first[0] == "weather" and first[-1] == "more_tools" and len(first) == tool_select.TOP + 1, first
+assert bodies[-1]["tools"] == registry.SCHEMAS and used == []  # more_tools: all of them; it isn't an action
+indexer.embed = lambda texts: (_ for _ in ()).throw(urllib.error.URLError("meaning model not downloaded"))
+tool_select._vectors = {}
+replies = iter([b'{"message": {"content": "Hi."}}\n'])
+agent.ask("hello", on_text=lambda t: None)
+assert bodies[-1]["tools"] == registry.SCHEMAS  # can't tell: every tool
+settings.TOOL_SELECT, indexer.embed, tool_select._vectors = False, real_embed, {}
+urllib.request.urlopen = real_urlopen
 
 for name, before in OURS.items():  # (see OURS at the top)
     assert set(vars(sys.modules[name])) <= before, (name, set(vars(sys.modules[name])) - before)

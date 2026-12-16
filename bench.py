@@ -24,7 +24,7 @@ TESTS = [  # (question, words that must all appear in the answer)
 
 
 def api(path, body):
-    req = urllib.request.Request(f"http://localhost:11434/api/{path}", json.dumps(body).encode(),
+    req = urllib.request.Request(f"http://127.0.0.1:11434/api/{path}", json.dumps(body).encode(),
                                  {"Content-Type": "application/json"})
     with urllib.request.urlopen(req, timeout=900) as r:
         return json.loads(r.read() or "{}")
@@ -34,14 +34,14 @@ def speed(model):
     """Generation tokens/sec and share of the model that sits in GPU memory."""
     r = api("generate", {"model": model, "prompt": "Write 150 words about rivers.", "stream": False, "think": False,
                          "options": {"num_ctx": settings.NUM_CTX}})
-    with urllib.request.urlopen("http://localhost:11434/api/ps") as p:
+    with urllib.request.urlopen("http://127.0.0.1:11434/api/ps") as p:
         m = next(m for m in json.load(p)["models"] if m["name"] == model)
     return r["eval_count"] / r["eval_duration"] * 1e9, m["size_vram"] / m["size"]
 
 
 def bench(model):
     settings.MODEL = model
-    with urllib.request.urlopen("http://localhost:11434/api/ps") as p:  # free VRAM held by other models
+    with urllib.request.urlopen("http://127.0.0.1:11434/api/ps") as p:  # free VRAM held by other models
         for m in json.load(p)["models"]:
             api("generate", {"model": m["name"], "keep_alive": 0})
     t = time.time()

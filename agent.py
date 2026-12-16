@@ -16,6 +16,7 @@ import permissions
 import events
 import modes
 import router
+import tool_select
 import registry
 import settings
 
@@ -98,8 +99,9 @@ def ask(question, history=(), on_text=lambda s: print(s, end="", flush=True), on
         system = system_prompt() + (SPOKEN if spoken else "")
         messages = [{"role": "system", "content": system}, *history, {"role": "user", "content": question}]
         content, retried, acted, nudged = "", False, False, False
+        tools = tool_select.pick(question) if settings.TOOL_SELECT else registry.SCHEMAS  # (kept for every step)
         for _ in range(settings.MAX_STEPS):
-            body = json.dumps({"model": settings.MODEL, "messages": messages, "tools": registry.SCHEMAS, "think": settings.THINK,
+            body = json.dumps({"model": settings.MODEL, "messages": messages, "tools": tools, "think": settings.THINK,
                                "options": {"num_ctx": settings.NUM_CTX}, **modes.keep_alive()}).encode()
             req = urllib.request.Request(settings.OLLAMA, body, {"Content-Type": "application/json"})
             content, thinking, calls, error = "", "", [], ""
@@ -138,9 +140,14 @@ def ask(question, history=(), on_text=lambda s: print(s, end="", flush=True), on
                 continue
             if not calls:
                 return NOTE.sub("", content)  # notes it copied from earlier answers ("⟨done: call⟩") aren't true now
-            acted = True
+            acted = acted or any(c["function"]["name"] != "more_tools" for c in calls)
             for call in calls:
                 fn = call["function"]
+                if fn["name"] == "more_tools":  # none of the picked tools fit: from now on, all of them
+                    tools = registry.SCHEMAS
+                    messages.append({"role": "tool", "tool_name": "more_tools",
+                                     "content": "All tools are available now: call the one that fits."})
+                    continue
                 args = fn.get("arguments") or {}
                 if isinstance(args, str):
                     args = json.loads(args or "{}")

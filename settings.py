@@ -47,7 +47,7 @@ def pick_model(pc=None):
 
 # Chosen by this PC's specs (models.json). On an RTX 5060 8 GB, bench.py had qwen3.5:9b at 6/6, ~12 s with thinking.
 MODEL = pick_model()
-OLLAMA = "http://localhost:11434/api/chat"
+OLLAMA = "http://127.0.0.1:11434/api/chat"  # (not localhost: Windows tries IPv6 first; Ollama answers on IPv4: +2 s a call)
 THINK = True  # let the model reason before answering: more accurate, slower
 NUM_CTX = 16384
 MAX_STEPS = 8
@@ -85,6 +85,8 @@ MODES = {
 }
 MODE = "auto"  # auto: Gaming while a full-screen game runs, Eco on battery or battery saver, else Balanced
 MAX_DEFER_HOURS = 24  # a full pass held back by Eco or Gaming runs anyway after this long (search mustn't go stale)
+
+TOOL_SELECT = False  # True: send the model only the tools that fit the question (tool_select.py; see its notes)
 
 NATIVE = False  # use native/lucky-core (an experiment: build it with cargo first); off: everything in Python
 
