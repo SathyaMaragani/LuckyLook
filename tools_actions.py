@@ -1,0 +1,198 @@
+"""Actions on files and apps: open, start, close, move, write, edit, run, create, send to the Recycle
+Bin. Each asks permissions.CONFIRM first and checks the result where it can (a Failed outcome when it didn't happen)."""
+import csv
+import html
+import io
+import json
+import os
+import re
+import shutil
+import subprocess
+import time
+from pathlib import Path
+
+import indexer
+import permissions
+import settings
+import tools_local
+
+
+PREVIEW_LINES = 30  # of a file write_file is about to save (or a change, or a command), shown with Allow/Deny
+RUNS = {".exe", ".bat", ".cmd", ".ps1", ".py", ".pyw", ".vbs", ".js", ".msi", ".lnk", ".reg", ".com", ".scr"}
+
+
+def open_item(path: str):
+    """Open a file or folder with its usual app (a document, a picture, a folder in Explorer). Asks the user first."""
+    if not os.path.exists(path):
+        return "doesn't exist"
+    if not permissions.CONFIRM(f"{'run' if Path(path).suffix.lower() in RUNS else 'open'} {path}"):
+        return permissions.NO
+    os.startfile(path)
+    return "opened"
+
+
+def open_app(name: str):
+    """Start an installed app by its name in the Start menu (e.g. "Notepad", "Blender 5.2"). Asks the user first.
+    If several apps match, it lists them instead: call again with the exact name."""
+    apps = json.loads(tools_local.powershell("Get-StartApps | ConvertTo-Json -Compress") or "[]")  # Store apps too
+    apps = [apps] if isinstance(apps, dict) else apps
+    words = name.lower().split()
+    hits = [a for a in apps if a["Name"].lower() == name.lower()] or \
+        [a for a in apps if all(w in a["Name"].lower() for w in words)]
+    if not hits:
+        return f"no app called {name!r} in the Start menu"
+    if len(hits) > 1:
+        return "several apps match, which one? " + ", ".join(a["Name"] for a in hits[:15])
+    if not permissions.CONFIRM(f"start {hits[0]['Name']}"):
+        return permissions.NO
+    subprocess.Popen(["explorer.exe", "shell:AppsFolder\\" + hits[0]["AppID"]])
+    return f"started {hits[0]['Name']}"
+
+
+def move_item(path: str, to: str):
+    """Move or rename a file or folder. to: the new full path, or an existing folder to move it into.
+    Never overwrites anything. Asks the user first."""
+    if not os.path.exists(path):
+        return "doesn't exist"
+    dest = os.path.join(to, os.path.basename(path)) if os.path.isdir(to) else to
+    if os.path.exists(dest):
+        return f"{dest} already exists, so nothing was moved"
+    if not permissions.CONFIRM(f"move {path} to {dest}"):
+        return permissions.NO
+    shutil.move(path, dest)
+    if not os.path.exists(dest) or os.path.exists(path):  # checked, not assumed
+        return permissions.Failed(f"tried to move it to {dest}, but it isn't there")
+    return f"moved to {dest}"
+
+
+def recycle_item(path: str):
+    """Delete a file or folder by sending it to the Recycle Bin, where it can be restored. Asks the user first."""
+    if not os.path.exists(path):
+        return "doesn't exist"
+    if not permissions.CONFIRM(f"send {path} to the Recycle Bin"):
+        return permissions.NO
+    return permissions.Failed("couldn't delete it") if to_recycle_bin(path) else "sent to the Recycle Bin"
+
+
+def to_recycle_bin(path):
+    """True if it's still there afterwards."""
+    kind = "Directory" if os.path.isdir(path) else "File"
+    quoted = path.replace("'", "''")
+    tools_local.powershell(f"Add-Type -AssemblyName Microsoft.VisualBasic; [Microsoft.VisualBasic.FileIO.FileSystem]::Delete{kind}"
+               f"('{quoted}', 'OnlyErrorDialogs', 'SendToRecycleBin')")
+    return os.path.exists(path)
+
+
+def write_file(path: str, text: str):
+    """Create a file with this text: code, notes, a list, anything (e.g. path D:\\Code\\hello.py, text: the whole program).
+    path: the full path; missing folders are created. If the file exists, the old one goes to the Recycle Bin first.
+    Asks the user first, showing them the text."""
+    if os.path.isdir(path):
+        return f"{path} is a folder; give the full path of the file"
+    old = os.path.exists(path)
+    verb = "replace" if old else "create"
+    if not permissions.CONFIRM(f"{verb} {path}{' (the old one goes to the Recycle Bin)' if old else ''} with:\n\n{shorten(text)}\n"):
+        return permissions.NO
+    if old and to_recycle_bin(path):
+        return permissions.Failed("couldn't move the old file to the Recycle Bin, so nothing was written")
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    text = text.replace("\r\n", "\n")  # Windows adds its own \r when writing
+    text = text if text.endswith("\n") else text + "\n"
+    Path(path).write_text(text, encoding="utf-8")
+    if Path(path).read_text(encoding="utf-8") != text:
+        return permissions.Failed(f"wrote {path}, but reading it back gave different text")
+    return f"{'replaced' if old else 'created'} {path} ({len(text.splitlines())} lines)"
+
+
+def shorten(text, prefix=""):
+    lines = text.splitlines() or [""]
+    more = len(lines) - PREVIEW_LINES
+    return "\n".join(prefix + s for s in lines[:PREVIEW_LINES]) + (f"\n… {more} more lines" if more > 0 else "")
+
+
+def edit_file(path: str, old: str, new: str):
+    """Change part of a text file (code, settings, notes): replaces the exact text old with new. old must appear
+    exactly once, so read_file first and copy it exactly, with a line or two around it. For a new file use write_file.
+    The previous version goes to the Recycle Bin. Asks the user first, showing the change."""
+    if not os.path.isfile(path):
+        return "doesn't exist"
+    raw = Path(path).read_bytes()
+    bom = raw.startswith(b"\xef\xbb\xbf")
+    text = raw.decode("utf-8-sig").replace("\r\n", "\n")
+    old, new = old.replace("\r\n", "\n"), new.replace("\r\n", "\n")
+    if not old or text.count(old) != 1:
+        return (f"the text to replace is in the file {text.count(old) if old else 0} times; it must be exactly once. "
+                "read_file and copy it exactly, with more of the lines around it")
+    if not permissions.CONFIRM(f"change {path} (the old version goes to the Recycle Bin):\n\n{shorten(old, '− ')}\n{shorten(new, '+ ')}\n"):
+        return permissions.NO
+    if to_recycle_bin(path):
+        return permissions.Failed("couldn't move the old version to the Recycle Bin, so nothing was changed")
+    with open(path, "w", encoding="utf-8-sig" if bom else "utf-8", newline="\r\n" if b"\r\n" in raw else "\n") as f:
+        f.write(text.replace(old, new))
+    if Path(path).read_text(encoding="utf-8-sig").replace("\r\n", "\n") != text.replace(old, new):
+        return permissions.Failed(f"changed {path}, but reading it back gave different text")
+    return f"changed {path}"
+
+
+def run_command(command: str):
+    """Run a PowerShell command and get its output: run a script you wrote (python D:\\Code\\hello.py), convert or
+    process files, work something out. Runs in the user's home folder and stops after 2 minutes.
+    Asks the user first, showing the exact command."""
+    low = os.path.normcase(command)
+    if any(f in low or os.path.basename(f) in low for f in indexer.PRIVATE):
+        return permissions.REFUSED
+    if not permissions.CONFIRM(f"run this command:\n\n{shorten(command)}\n"):
+        return permissions.NO
+    try:
+        r = tools_local.run_powershell(command, cwd=Path.home(), timeout=settings.RUN_SECONDS)
+    except subprocess.TimeoutExpired:
+        return permissions.Failed(f"still running after {settings.RUN_SECONDS} seconds, so it was stopped")
+    err = r.stderr  # PowerShell sends its errors as XML when run like this: just their text
+    if err.startswith("#< CLIXML"):
+        err = html.unescape("".join(re.findall(r'<S S="Error">(.*?)</S>', err, re.S))).replace("_x000D__x000A_", "\n")
+    out = "\n".join(s for s in (f"exit code {r.returncode}", r.stdout.strip(), err.strip()) if s)
+    return permissions.Failed(out) if r.returncode else out
+
+
+def processes(name=""):
+    """[(image name, pid)] of running programs whose name contains name, LuckyLook itself left out."""
+    out = subprocess.run(["tasklist", "/fo", "csv", "/nh"], capture_output=True, text=True, creationflags=settings.NO_WINDOW).stdout
+    me = {os.getpid(), os.getppid()}
+    return [(r[0], int(r[1])) for r in csv.reader(io.StringIO(out))
+            if len(r) >= 2 and name.lower() in r[0].lower() and int(r[1]) not in me]
+
+
+def close_app(name: str, force: bool = False):
+    """Close a running app by name ("Chrome", "Word", "Spotify"). It closes the normal way, so it can still ask to save.
+    force=True ends it at once and unsaved work is lost: only when the user says kill it, or it's frozen.
+    If several programs match, it lists them: call again with the exact name. Asks the user first."""
+    procs = processes(name)
+    names = sorted({n for n, _ in procs}, key=str.lower)
+    exact = [n for n in names if n.lower() in (name.lower(), name.lower() + ".exe")]
+    if len(names) > 1 and len(exact) == 1:
+        names, procs = exact, [p for p in procs if p[0] == exact[0]]
+    if not procs:
+        return f"nothing called {name!r} is running"
+    if len(names) > 1:
+        return "several programs match, which one? " + ", ".join(names[:20])
+    if not permissions.CONFIRM(f"{'force-close' if force else 'close'} {names[0]}{'' if force else ' (it may ask you to save)'}"):
+        return permissions.NO
+    subprocess.run(["taskkill", *(["/f", "/t"] if force else []), *[a for _, p in procs for a in ("/pid", str(p))]],
+                   capture_output=True, creationflags=settings.NO_WINDOW)
+    time.sleep(3)
+    left = {p for _, p in processes(names[0])} & {p for _, p in procs}
+    if not left:
+        return f"closed {names[0]}"
+    return permissions.Failed(f"asked {names[0]} to close, but it's still running ({len(left)} of {len(procs)} processes): it may be "
+            "asking to save, or have no window. force=True ends it, but only if the user says so")
+
+
+def create_folder(path: str):
+    """Create a new folder (and any missing folders above it). path: the full path, with the folder name exactly
+    as the user said it, spaces and all ("Old Photos" on D: is D:\\Old Photos). Asks the user first."""
+    if os.path.exists(path):
+        return f"{path} already exists"
+    if not permissions.CONFIRM(f"create the folder {path}"):
+        return permissions.NO
+    os.makedirs(path)
+    return f"created {path}" if os.path.isdir(path) else permissions.Failed(f"tried to create {path}, but it isn't there")

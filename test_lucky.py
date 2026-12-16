@@ -15,15 +15,31 @@ import threading
 import time
 import types
 import urllib.error
+import urllib.request
 import zipfile
 from contextlib import closing
 from pathlib import Path
 
 import agent
+import desktop  # noqa: E402
+import execution  # noqa: E402
+import memory  # noqa: E402
+import permissions  # noqa: E402
+import registry  # noqa: E402
+import settings  # noqa: E402
+import tools_actions  # noqa: E402
+import tools_chat  # noqa: E402
+import tools_local  # noqa: E402
+import tools_web  # noqa: E402
 import indexer
 import lucky
 
-agent.AUDIT = Path(tempfile.mkdtemp()) / "audit.jsonl"  # the self-check's actions never land in the real record
+# Every name the self-check swaps must be swapped where it lives: a swap on the wrong module would silently do nothing
+# (and a stubbed "send" could really send). So no module may end up with a name it didn't have before the tests.
+OURS = {m.__name__: set(vars(m)) for m in list(sys.modules.values())
+        if m.__name__ != "__main__" and Path(getattr(m, "__file__", "") or "x").parent == Path(__file__).parent}
+
+settings.AUDIT = Path(tempfile.mkdtemp()) / "audit.jsonl"  # the self-check's actions never land in the real record
 
 with tempfile.TemporaryDirectory() as tmp:
     tmp = Path(tmp)
@@ -38,25 +54,25 @@ with tempfile.TemporaryDirectory() as tmp:
     quiet = lambda m: None  # noqa: E731
 
     indexer.index([str(tmp)], log=quiet)
-    assert str(note) in agent.search_content("zebra safari")
-    assert agent.search_content("zebrasecret") == "no matches"  # secrets never indexed
-    assert "junk.js" not in agent.find_files(name="junk")  # node_modules pruned
-    assert str(note) in agent.find_files(name="trip", ext="md", under=str(tmp).lower())
-    assert "4242" in agent.read_file(str(note))
-    assert agent.read_file(str(docs / ".env")).startswith("refused")
-    assert "trip notes.md" in agent.list_dir(str(docs))
-    assert agent.find_folders("OC").splitlines() == [str(docs)]  # partial, case-insensitive name match
-    assert "node_modules" not in agent.find_folders("modules")
+    assert str(note) in tools_local.search_content("zebra safari")
+    assert tools_local.search_content("zebrasecret") == "no matches"  # secrets never indexed
+    assert "junk.js" not in tools_local.find_files(name="junk")  # node_modules pruned
+    assert str(note) in tools_local.find_files(name="trip", ext="md", under=str(tmp).lower())
+    assert "4242" in tools_local.read_file(str(note))
+    assert tools_local.read_file(str(docs / ".env")).startswith("refused")
+    assert "trip notes.md" in tools_local.list_dir(str(docs))
+    assert tools_local.find_folders("OC").splitlines() == [str(docs)]  # partial, case-insensitive name match
+    assert "node_modules" not in tools_local.find_folders("modules")
 
     note.unlink()
     (tmp / "old").mkdir()
     indexer.index([str(tmp)], log=quiet)
-    assert str(tmp / "old") in agent.find_folders("old")
+    assert str(tmp / "old") in tools_local.find_folders("old")
     (tmp / "old").rmdir()
     indexer.index([str(tmp)], log=quiet)
-    assert "no matching" in agent.find_folders("old")
-    assert "0 matching" in agent.find_files(name="trip")
-    assert agent.search_content("zebra") == "no matches"
+    assert "no matching" in tools_local.find_folders("old")
+    assert "0 matching" in tools_local.find_files(name="trip")
+    assert tools_local.search_content("zebra") == "no matches"
 
     with open(indexer.DB.with_suffix(".lock"), "a") as held:  # pretend another index run is going
         msvcrt.locking(held.fileno(), msvcrt.LK_NBLCK, 1)
@@ -76,11 +92,11 @@ with tempfile.TemporaryDirectory() as tmp:
     indexer.index([str(tmp)], log=quiet)
     while indexer.embed_some(1):  # one at a time, to check it carries on until all are done
         pass
-    assert agent.search_meaning("money", limit=1).startswith(str(docs / "invoice.txt"))
-    assert agent.search_meaning("cat", limit=1).startswith(str(docs / "kittens.md"))
+    assert tools_local.search_meaning("money", limit=1).startswith(str(docs / "invoice.txt"))
+    assert tools_local.search_meaning("cat", limit=1).startswith(str(docs / "kittens.md"))
     (docs / "invoice.txt").unlink()
     indexer.update({str(docs / "invoice.txt")}, log=quiet)
-    assert "invoice" not in agent.search_meaning("money")  # its vector went with it
+    assert "invoice" not in tools_local.search_meaning("money")  # its vector went with it
     real_embed = indexer.embed
 
     def picky(texts):  # Ollama refusing one odd document must not block the others
@@ -92,7 +108,7 @@ with tempfile.TemporaryDirectory() as tmp:
     (docs / "trip.md").write_text("trip plans", encoding="utf-8")
     indexer.index([str(tmp)], log=quiet)
     assert indexer.embed_some() == 2 and indexer.embed_some() == 0  # both handled, nothing left to retry forever
-    assert agent.search_meaning("trip", limit=1).startswith(str(docs / "trip.md"))
+    assert tools_local.search_meaning("trip", limit=1).startswith(str(docs / "trip.md"))
 
     # PowerPoint, Excel, old Office, rtf, zips
     with zipfile.ZipFile(docs / "deck.pptx", "w") as z:
@@ -112,7 +128,7 @@ with tempfile.TemporaryDirectory() as tmp:
     assert "café bold\nnext €" in indexer.extract(str(docs / "letter.rtf"))
     indexer.index([str(tmp)], log=quiet)
     for word, name in [("walrus", "deck.pptx"), ("wombat", "sums.xlsx"), ("narwhal", "old.doc"), ("tax report", "backup.zip")]:
-        assert str(docs / name) in agent.search_content(word), word
+        assert str(docs / name) in tools_local.search_content(word), word
 
     # pictures get described by the model (faked here), only where text is read, never twice
     (docs / "beach.jpg").write_bytes(b"\xff\xd8" + b"0" * 60_000)
@@ -134,7 +150,7 @@ with tempfile.TemporaryDirectory() as tmp:
         pass
     indexer.live = real_live
     assert looked == [str(docs / "beach.jpg")]
-    assert str(docs / "beach.jpg") in agent.search_content("kayak") and "art.png" not in agent.search_content("art")
+    assert str(docs / "beach.jpg") in tools_local.search_content("kayak") and "art.png" not in tools_local.search_content("art")
     while indexer.embed_some():
         pass
     with closing(indexer.connect()) as con:  # the description got a meaning vector; the skipped picture didn't
@@ -169,17 +185,17 @@ with tempfile.TemporaryDirectory() as tmp:
     (tmp / "live").mkdir()
     (tmp / "live" / "plan.md").write_text("ostrich budget 77", encoding="utf-8")
     indexer.update({str(tmp / "live")}, log=quiet)
-    assert str(tmp / "live" / "plan.md") in agent.search_content("ostrich")
+    assert str(tmp / "live" / "plan.md") in tools_local.search_content("ostrich")
     time.sleep(0.05)
     (tmp / "live" / "plan.md").write_text("emu budget 88", encoding="utf-8")
     indexer.update({str(tmp / "live" / "plan.md")}, log=quiet)
-    assert agent.search_content("ostrich") == "no matches" and "plan.md" in agent.search_content("emu")
+    assert tools_local.search_content("ostrich") == "no matches" and "plan.md" in tools_local.search_content("emu")
     (tmp / "live").rename(tmp / "moved")  # Windows reports only the folder's old and new name
     indexer.update({str(tmp / "live"), str(tmp / "moved")}, log=quiet)
-    assert str(tmp / "moved" / "plan.md") in agent.find_files(name="plan") and "\\live\\" not in agent.find_files(name="plan")
+    assert str(tmp / "moved" / "plan.md") in tools_local.find_files(name="plan") and "\\live\\" not in tools_local.find_files(name="plan")
     (tmp / "moved" / "plan.md").unlink()
     indexer.update({str(tmp / "moved" / "plan.md")}, log=quiet)
-    assert "0 matching" in agent.find_files(name="plan") and agent.search_content("emu") == "no matches"
+    assert "0 matching" in tools_local.find_files(name="plan") and tools_local.search_content("emu") == "no matches"
     assert not indexer.live("C:\\Users\\x\\AppData\\Local\\cache.bin") and not indexer.live(str(indexer.DB) + "-wal")
     assert indexer.live("C:\\Users\\x\\Documents\\notes.md")
 
@@ -195,14 +211,14 @@ with tempfile.TemporaryDirectory() as tmp:
             (3, "https://ads.example/blender", "", 1)])  # hidden = redirects and frames
         con.executemany("insert into visits values (?, ?)", [(1, us(0)), (1, us(1)), (2, us(30)), (3, us(0))])
         con.commit()
-    agent.HISTORY = [str(hist)]
-    out = agent.browser_history("blender add")  # every word must match, in the title or the address
+    settings.HISTORY = [str(hist)]
+    out = tools_local.browser_history("blender add")  # every word must match, in the title or the address
     assert "Add-ons" in out and "old.example" not in out
-    assert "old.example" in agent.browser_history("blender old")
-    assert agent.browser_history("blender").count("\n") == 1  # each page once, never the hidden one
+    assert "old.example" in tools_local.browser_history("blender old")
+    assert tools_local.browser_history("blender").count("\n") == 1  # each page once, never the hidden one
     yesterday = str(datetime.date.today() - datetime.timedelta(days=1))
-    assert agent.browser_history(day=yesterday).startswith(yesterday + " 12:00  Best")  # seen again today, still listed
-    assert agent.browser_history("zebra") == "nothing found"
+    assert tools_local.browser_history(day=yesterday).startswith(yesterday + " 12:00  Best")  # seen again today, still listed
+    assert tools_local.browser_history("zebra") == "nothing found"
 
     priv = tmp / "Profile 6"  # stands in for a private folder, like a browser profile
     priv.mkdir()
@@ -210,122 +226,122 @@ with tempfile.TemporaryDirectory() as tmp:
     shutil.copy(hist, priv / "History")
     indexer.PRIVATE = [os.path.normcase(os.path.realpath(priv))]
     indexer.index([str(tmp)], log=quiet)
-    assert "0 matching" in agent.find_files(name="notes") and agent.search_content("bookmark") == "no matches"
-    assert "no matching" in agent.find_folders("Profile")  # not even the names
-    assert agent.run_tool("read_file", {"path": str(priv / "notes.md")}).startswith("refused")
-    assert agent.run_tool("list_dir", {"path": str(priv).upper() + "\\..\\Profile 6"}).startswith("refused")
-    agent.HISTORY = [str(priv / "History")]
-    assert agent.browser_history() == "nothing found"
+    assert "0 matching" in tools_local.find_files(name="notes") and tools_local.search_content("bookmark") == "no matches"
+    assert "no matching" in tools_local.find_folders("Profile")  # not even the names
+    assert execution.run_tool("read_file", {"path": str(priv / "notes.md")}).startswith("refused")
+    assert execution.run_tool("list_dir", {"path": str(priv).upper() + "\\..\\Profile 6"}).startswith("refused")
+    settings.HISTORY = [str(priv / "History")]
+    assert tools_local.browser_history() == "nothing found"
 
     # actions ask first, never overwrite, and the private folder stays off limits
     a = tmp / "a.txt"
     a.write_text("x")
-    agent.CONFIRM = lambda text: False
-    assert agent.move_item(str(a), str(docs)) == agent.NO and a.exists()
+    permissions.CONFIRM = lambda text: False
+    assert tools_actions.move_item(str(a), str(docs)) == permissions.NO and a.exists()
     asked = []
-    agent.CONFIRM = lambda text: asked.append(text) or True
-    assert agent.move_item(str(a), str(docs)).startswith("moved") and (docs / "a.txt").exists() and not a.exists()
+    permissions.CONFIRM = lambda text: asked.append(text) or True
+    assert tools_actions.move_item(str(a), str(docs)).startswith("moved") and (docs / "a.txt").exists() and not a.exists()
     assert asked == [f"move {a} to {docs / 'a.txt'}"]
     (tmp / "b.txt").write_text("y")
-    assert "already exists" in agent.move_item(str(tmp / "b.txt"), str(docs / "a.txt")) and len(asked) == 1
-    assert agent.run_tool("recycle_item", {"path": str(priv / "notes.md")}).startswith("refused") and len(asked) == 1
-    agent.CONFIRM = lambda text: False
-    assert agent.recycle_item(str(docs / "a.txt")) == agent.NO and (docs / "a.txt").exists()
-    assert agent.create_folder(str(tmp / "Taxes" / "2026")) == agent.NO and not (tmp / "Taxes").exists()
-    agent.CONFIRM = lambda text: asked.append(text) or True
-    assert agent.create_folder(str(tmp / "Taxes" / "2026")).startswith("created") and (tmp / "Taxes" / "2026").is_dir()
+    assert "already exists" in tools_actions.move_item(str(tmp / "b.txt"), str(docs / "a.txt")) and len(asked) == 1
+    assert execution.run_tool("recycle_item", {"path": str(priv / "notes.md")}).startswith("refused") and len(asked) == 1
+    permissions.CONFIRM = lambda text: False
+    assert tools_actions.recycle_item(str(docs / "a.txt")) == permissions.NO and (docs / "a.txt").exists()
+    assert tools_actions.create_folder(str(tmp / "Taxes" / "2026")) == permissions.NO and not (tmp / "Taxes").exists()
+    permissions.CONFIRM = lambda text: asked.append(text) or True
+    assert tools_actions.create_folder(str(tmp / "Taxes" / "2026")).startswith("created") and (tmp / "Taxes" / "2026").is_dir()
     assert asked[-1] == f"create the folder {tmp / 'Taxes' / '2026'}"
-    assert "already exists" in agent.create_folder(str(tmp / "Taxes"))
-    assert agent.move_item(str(tmp / "Taxes"), str(tmp / "Tax papers")).startswith("moved")  # renaming a folder
+    assert "already exists" in tools_actions.create_folder(str(tmp / "Taxes"))
+    assert tools_actions.move_item(str(tmp / "Taxes"), str(tmp / "Tax papers")).startswith("moved")  # renaming a folder
     assert (tmp / "Tax papers" / "2026").is_dir() and not (tmp / "Taxes").exists()
-    assert agent.run_tool("create_folder", {"path": str(priv / "new")}).startswith("refused")  # private stays private
+    assert execution.run_tool("create_folder", {"path": str(priv / "new")}).startswith("refused")  # private stays private
     # write_file: shows the text first, creates folders, an old file goes to the Recycle Bin (here: stubbed)
     code = tmp / "Code" / "hello.py"
-    agent.CONFIRM = lambda text: False
-    assert agent.run_tool("write_file", {"path": str(code), "text": "print('hi')"}) == agent.NO and not code.exists()
-    agent.CONFIRM = lambda text: asked.append(text) or True
-    assert agent.run_tool("write_file", {"path": str(code), "text": "print('hi')"}) == f"created {code} (1 lines)"
+    permissions.CONFIRM = lambda text: False
+    assert execution.run_tool("write_file", {"path": str(code), "text": "print('hi')"}) == permissions.NO and not code.exists()
+    permissions.CONFIRM = lambda text: asked.append(text) or True
+    assert execution.run_tool("write_file", {"path": str(code), "text": "print('hi')"}) == f"created {code} (1 lines)"
     assert asked[-1] == f"create {code} with:\n\nprint('hi')\n" and code.read_text() == "print('hi')\n"
-    real_bin, agent.to_recycle_bin = agent.to_recycle_bin, lambda p: os.remove(p) or False
+    real_bin, tools_actions.to_recycle_bin = tools_actions.to_recycle_bin, lambda p: os.remove(p) or False
     long = "\n".join(f"x = {i}" for i in range(40))
-    assert agent.write_file(str(code), long).startswith("replaced") and code.read_text() == long + "\n"
+    assert tools_actions.write_file(str(code), long).startswith("replaced") and code.read_text() == long + "\n"
     assert "(the old one goes to the Recycle Bin)" in asked[-1] and asked[-1].endswith("x = 29\n… 10 more lines\n")
-    agent.to_recycle_bin = lambda p: True  # couldn't recycle: the old file stays as it was
-    assert agent.write_file(str(code), "new").startswith("couldn't") and code.read_text() == long + "\n"
-    agent.to_recycle_bin = real_bin
-    assert agent.run_tool("write_file", {"path": str(priv / "x.py"), "text": "1"}).startswith("refused")
+    tools_actions.to_recycle_bin = lambda p: True  # couldn't recycle: the old file stays as it was
+    assert tools_actions.write_file(str(code), "new").startswith("couldn't") and code.read_text() == long + "\n"
+    tools_actions.to_recycle_bin = real_bin
+    assert execution.run_tool("write_file", {"path": str(priv / "x.py"), "text": "1"}).startswith("refused")
     # edit_file: exactly one match, line endings and the old version kept (Recycle Bin stubbed), Deny changes nothing
     conf = tmp / "conf.py"
     conf.write_bytes(b"host = 'a'\r\nport = 80\r\nport2 = 80\r\n")
-    agent.to_recycle_bin = lambda p: shutil.copy(p, tmp / "conf.old") and False
-    assert "2 times" in agent.edit_file(str(conf), "= 80", "= 8080") and not (tmp / "conf.old").exists()
-    agent.CONFIRM = lambda text: False
-    assert agent.edit_file(str(conf), "port = 80", "port = 8080") == agent.NO
-    agent.CONFIRM = lambda text: asked.append(text) or True
-    assert agent.run_tool("edit_file", {"path": str(conf), "old": "port = 80\n", "new": "port = 8080\n"}).startswith("changed")
+    tools_actions.to_recycle_bin = lambda p: shutil.copy(p, tmp / "conf.old") and False
+    assert "2 times" in tools_actions.edit_file(str(conf), "= 80", "= 8080") and not (tmp / "conf.old").exists()
+    permissions.CONFIRM = lambda text: False
+    assert tools_actions.edit_file(str(conf), "port = 80", "port = 8080") == permissions.NO
+    permissions.CONFIRM = lambda text: asked.append(text) or True
+    assert execution.run_tool("edit_file", {"path": str(conf), "old": "port = 80\n", "new": "port = 8080\n"}).startswith("changed")
     assert conf.read_bytes() == b"host = 'a'\r\nport = 8080\r\nport2 = 80\r\n" and (tmp / "conf.old").exists()
     assert asked[-1].endswith(":\n\n− port = 80\n+ port = 8080\n")
-    agent.to_recycle_bin = real_bin
+    tools_actions.to_recycle_bin = real_bin
     # run_command: shows the command, returns output and exit code, stops slow ones, keeps out of private folders
-    assert agent.run_command("Write-Output (6*7); exit 3") == "exit code 3\n42" and asked[-1] == "run this command:\n\nWrite-Output (6*7); exit 3\n"
-    assert agent.run_command("Get-Item C:\\no-such-thing").startswith("exit code 1\nGet-Item : Cannot find path")
-    agent.RUN_SECONDS = 1
-    assert "stopped" in agent.run_command("Start-Sleep 5")
-    agent.RUN_SECONDS = 120
+    assert tools_actions.run_command("Write-Output (6*7); exit 3") == "exit code 3\n42" and asked[-1] == "run this command:\n\nWrite-Output (6*7); exit 3\n"
+    assert tools_actions.run_command("Get-Item C:\\no-such-thing").startswith("exit code 1\nGet-Item : Cannot find path")
+    settings.RUN_SECONDS = 1
+    assert "stopped" in tools_actions.run_command("Start-Sleep 5")
+    settings.RUN_SECONDS = 120
     n = len(asked)
-    assert agent.run_command(f'Get-ChildItem "{priv}"').startswith("refused") and len(asked) == n
-    assert agent.run_command("dir $env:LOCALAPPDATA\\x\\profile 6").startswith("refused")
+    assert tools_actions.run_command(f'Get-ChildItem "{priv}"').startswith("refused") and len(asked) == n
+    assert tools_actions.run_command("dir $env:LOCALAPPDATA\\x\\profile 6").startswith("refused")
     # close_app: matches by name, asks, never LuckyLook itself
-    sleeper = __import__("subprocess").Popen(["ping", "-n", "30", "127.0.0.1"], creationflags=agent.NO_WINDOW)
-    assert (("PING.EXE", sleeper.pid) in agent.processes("ping") or ("ping.exe", sleeper.pid) in agent.processes("ping"))
-    assert os.getpid() not in [p for _, p in agent.processes("python")]
-    assert agent.close_app("ping", force=True) == "closed PING.EXE" and sleeper.wait(5) is not None
-    assert asked[-1] == "force-close PING.EXE" and "nothing called" in agent.close_app("no-such-app-xyz")
+    sleeper = __import__("subprocess").Popen(["ping", "-n", "30", "127.0.0.1"], creationflags=settings.NO_WINDOW)
+    assert (("PING.EXE", sleeper.pid) in tools_actions.processes("ping") or ("ping.exe", sleeper.pid) in tools_actions.processes("ping"))
+    assert os.getpid() not in [p for _, p in tools_actions.processes("python")]
+    assert tools_actions.close_app("ping", force=True) == "closed PING.EXE" and sleeper.wait(5) is not None
+    assert asked[-1] == "force-close PING.EXE" and "nothing called" in tools_actions.close_app("no-such-app-xyz")
     # open_website: YouTube search, plain addresses, only http(s), never a private Edge profile
     opened = []
-    real_start, agent.os.startfile = os.startfile, lambda *a, **k: opened.append(k["arguments"])
-    assert agent.open_website("youtube", "Shape of You Ed Sheeran") == \
+    real_start, os.startfile = os.startfile, lambda *a, **k: opened.append(k["arguments"])
+    assert tools_web.open_website("youtube", "Shape of You Ed Sheeran") == \
         "opened https://www.youtube.com/results?search_query=Shape+of+You+Ed+Sheeran"
     assert opened[-1] == '--profile-directory="Default" "https://www.youtube.com/results?search_query=Shape+of+You+Ed+Sheeran"'
-    assert agent.open_website("github.com/python") == "opened https://github.com/python"
-    assert agent.open_website("", "weather") == "opened https://www.bing.com/search?q=weather"
-    assert agent.open_website("imdb.com", "Dune") == "opened https://www.bing.com/search?q=Dune+site%3Aimdb.com"
-    assert agent.open_website("localhost:3000") == "opened https://localhost:3000"
-    assert agent.open_website("javascript:alert(1)").startswith("only") and agent.open_website("file:///C:/x").startswith("only")
+    assert tools_web.open_website("github.com/python") == "opened https://github.com/python"
+    assert tools_web.open_website("", "weather") == "opened https://www.bing.com/search?q=weather"
+    assert tools_web.open_website("imdb.com", "Dune") == "opened https://www.bing.com/search?q=Dune+site%3Aimdb.com"
+    assert tools_web.open_website("localhost:3000") == "opened https://localhost:3000"
+    assert tools_web.open_website("javascript:alert(1)").startswith("only") and tools_web.open_website("file:///C:/x").startswith("only")
     # play=True: asks before anything goes to YouTube, then opens the first real video (not the ad), else the results
     page = (b'{"adSlotRenderer":{"videoId":"AAAAAAAAAAA"}},{"videoRenderer":{"videoId":"JGwWNGJdvx8","thumbnail":{},'
             b'"title":{"runs":[{"text":"Ed Sheeran - Shape of You (Official \\"Video\\")"}]}}}')
     fetched = []
-    real_open, agent.urllib.request.urlopen = agent.urllib.request.urlopen, lambda req, timeout: fetched.append(req.full_url) or io.BytesIO(page)
-    agent.CONFIRM = lambda text: asked.append(text) and False
-    assert agent.open_website("youtube", "Shape of You", play=True) == agent.NO and fetched == []
+    real_open, urllib.request.urlopen = urllib.request.urlopen, lambda req, timeout: fetched.append(req.full_url) or io.BytesIO(page)
+    permissions.CONFIRM = lambda text: asked.append(text) and False
+    assert tools_web.open_website("youtube", "Shape of You", play=True) == permissions.NO and fetched == []
     assert asked[-1] == "play the top YouTube result for “Shape of You” in Edge"
-    agent.CONFIRM = lambda text: asked.append(text) or True
-    assert agent.open_website("", "Shape of You", play=True) == \
+    permissions.CONFIRM = lambda text: asked.append(text) or True
+    assert tools_web.open_website("", "Shape of You", play=True) == \
         'playing “Ed Sheeran - Shape of You (Official "Video")” (https://www.youtube.com/watch?v=JGwWNGJdvx8)'
     assert opened[-1].endswith('"https://www.youtube.com/watch?v=JGwWNGJdvx8"') and fetched[-1].endswith("Shape+of+You")
     page = b"<html>consent page</html>"
-    assert "couldn't read" in agent.open_website("youtube", "Shape of You", play=True) and "results?search_query" in opened[-1]
-    agent.urllib.request.urlopen = real_open
+    assert "couldn't read" in tools_web.open_website("youtube", "Shape of You", play=True) and "results?search_query" in opened[-1]
+    urllib.request.urlopen = real_open
     real_private, indexer.private = indexer.private, lambda p: p.endswith("Profile 6")
-    agent.EDGE_PROFILE = "Profile 6"
-    assert agent.open_website("youtube.com").startswith("refused") and len(opened) == 7
-    agent.EDGE_PROFILE, indexer.private, agent.os.startfile = "Default", real_private, real_start
+    settings.EDGE_PROFILE = "Profile 6"
+    assert tools_web.open_website("youtube.com").startswith("refused") and len(opened) == 7
+    settings.EDGE_PROFILE, indexer.private, os.startfile = "Default", real_private, real_start
     # remind_me: times in the past refused; due ones come out once, late ones say so
-    agent.REMINDERS = tmp / "reminders.json"
-    assert "already passed" in agent.remind_me("2020-01-01 09:00", "x")
+    settings.REMINDERS = tmp / "reminders.json"
+    assert "already passed" in memory.remind_me("2020-01-01 09:00", "x")
     soon = datetime.datetime.now() + datetime.timedelta(minutes=5)
-    assert agent.remind_me(f"{soon:%Y-%m-%d %H:%M}", "call the bank").startswith("set for")
-    assert agent.due_reminders() == [] and agent.due_reminders(soon) == ["call the bank"] and agent.due_reminders(soon) == []
-    agent.remind_me(f"{soon:%Y-%m-%d %H:%M}", "stretch")
-    assert agent.due_reminders(soon + datetime.timedelta(hours=1)) == [f"stretch (was due {soon:%Y-%m-%d %H:%M})"]
-    assert "Shutdowns and blue screens:" in agent.system_info("crashes") and agent.system_info("startup") is not None
+    assert memory.remind_me(f"{soon:%Y-%m-%d %H:%M}", "call the bank").startswith("set for")
+    assert memory.due_reminders() == [] and memory.due_reminders(soon) == ["call the bank"] and memory.due_reminders(soon) == []
+    memory.remind_me(f"{soon:%Y-%m-%d %H:%M}", "stretch")
+    assert memory.due_reminders(soon + datetime.timedelta(hours=1)) == [f"stretch (was due {soon:%Y-%m-%d %H:%M})"]
+    assert "Shutdowns and blue screens:" in tools_local.system_info("crashes") and tools_local.system_info("startup") is not None
 
-json.dumps(agent.SCHEMAS)
+json.dumps(registry.SCHEMAS)
 # the model fits the PC (models.json): (graphics card GB, RAM GB)
-assert [agent.pick_model(pc) for pc in [(25.8, 64), (8.5, 32), (6.4, 16), (4.2, 16), (0.5, 32), (2, 12), (0, 4)]] == [
+assert [settings.pick_model(pc) for pc in [(25.8, 64), (8.5, 32), (6.4, 16), (4.2, 16), (0.5, 32), (2, 12), (0, 4)]] == [
     "qwen3.5:27b", "qwen3.5:9b", "qwen3.5:4b", "qwen3.5:2b", "qwen3.5:4b", "qwen3.5:2b", "qwen3.5:0.8b"]
-vram, ram = agent.specs()
+vram, ram = settings.specs()
 assert ram > 1 and vram >= 0
 assert list(lucky.find_paths("see `C:\\My Docs\\cv.pdf` and D:\\x\\y.txt.")) == [
     ("C:\\My Docs\\cv.pdf", 5), ("D:\\x\\y.txt", 28)]
@@ -358,7 +374,7 @@ assert f'data-path="{here}"' in chip and 'class="ic ic-folder"' in chip and '<sp
 assert 'class="chip"' not in md(f"`{here}`", live=True)  # while streaming: no disk checks yet
 assert md('[x] https://example.com/a?b=1&c="2"') == \
     '<p>[x] <a href="#" data-url="https://example.com/a?b=1&amp;c=&quot;2&quot;">https://example.com/a?b=1&amp;c=&quot;2&quot;</a></p>'
-assert lucky.result_text("find_files", "a\nb\n") == "2 found" and lucky.result_text("open_item", agent.NO) == "not done"
+assert lucky.result_text("find_files", "a\nb\n") == "2 found" and lucky.result_text("open_item", permissions.NO) == "not done"
 assert lucky.step_text("read_file", {"path": "D:\\x\\cv.pdf"}) == ("Reading", "cv.pdf")
 
 # what the pages can call, without any window: chats, Allow/Deny, programs never run from a click
@@ -396,7 +412,7 @@ with tempfile.TemporaryDirectory() as td:
     assert not lnk.exists()  # its folder doesn't exist: nothing to add to
     Path(td, "it's here").mkdir()
     lnk = lucky.start_menu_shortcut(Path(td, "it's here"))
-    target = agent.powershell(f"$s = (New-Object -ComObject WScript.Shell).CreateShortcut('{str(lnk).replace(chr(39), chr(39) * 2)}'); "
+    target = tools_local.powershell(f"$s = (New-Object -ComObject WScript.Shell).CreateShortcut('{str(lnk).replace(chr(39), chr(39) * 2)}'); "
                               "$s.TargetPath + '|' + $s.Arguments + '|' + $s.IconLocation")
     assert target.split("|")[1].endswith('lucky.py" --app') and target.split("|")[2].endswith("logo.ico,0"), target
     assert target.split("|")[0].lower().endswith("pythonw.exe")
@@ -405,15 +421,15 @@ with tempfile.TemporaryDirectory() as td:
     assert lnk.stat().st_mtime_ns == made
 
 # PC controls through Windows' own audio API: set to what they already are, so the test changes nothing you'd hear
-now = agent.pc_controls()
+now = desktop.pc_controls()
 level, muted = int(re.search(r"volume (\d+)%", now)[1]), ", muted" in now
-assert agent.pc_controls(volume=level, mute="on" if muted else "off") == f"volume {level}%{', muted' if muted else ''}"
-assert "brightness" in now and "brightness" not in agent.pc_controls(mute="on" if muted else "off")
+assert desktop.pc_controls(volume=level, mute="on" if muted else "off") == f"volume {level}%{', muted' if muted else ''}"
+assert "brightness" in now and "brightness" not in desktop.pc_controls(mute="on" if muted else "off")
 # numbers the model sends as text work too ("0", "40%"): "set it to 0" once failed with an error
-assert agent.run_tool("pc_controls", {"volume": f"{level}%", "mute": "on" if muted else "off"}) == \
+assert execution.run_tool("pc_controls", {"volume": f"{level}%", "mute": "on" if muted else "off"}) == \
     f"volume {level}%{', muted' if muted else ''}"
-assert agent.typed(agent.close_app, {"name": "x", "force": "true"})["force"] is True
-assert agent.typed(agent.pc_controls, {"volume": "0", "brightness": 55.6}) == {"volume": 0, "brightness": 56}
+assert registry.typed(tools_actions.close_app, {"name": "x", "force": "true"})["force"] is True
+assert registry.typed(desktop.pc_controls, {"volume": "0", "brightness": 55.6}) == {"volume": 0, "brightness": 56}
 
 # voice, with recorded speech instead of a microphone (Piper speaks, Whisper and the wake word listen)
 import numpy as np  # noqa: E402
@@ -424,11 +440,11 @@ assert voice.spoken("## Drives\n- **C:** `72 GB` free 😀\n| a | b |\n|---|---|
 assert voice.strip_wake("Hey Lucky! Hey Lucky, what time is it?") == "what time is it?" and voice.strip_wake("I feel lucky") == "I feel lucky"
 assert [voice.answer_yes(t) for t in ("Yes, go ahead.", "No, don't.", "Hmm.", "Yeah")] == [True, False, None, True]
 # Telegram: only the right person's chat counts; names in me.md's People list are hints for listening
-assert agent.same_person("Yeshwanth", "Yeshwanth Kumar") and agent.same_person("Yeshwanth", "Yashwanth")
-assert not agent.same_person("Yeshwanth", "Saved Messages") and not agent.same_person("Ishwant", "Yeshwanth")
-assert not agent.same_person("Ravi", "") and not agent.same_person("Ravi Teja", "Ravi")
-assert agent.send_message("x", "y", app="signal") == "can send on Telegram and WhatsApp only"
-assert agent.call("x", app="telegram").startswith("can call on WhatsApp only")
+assert tools_chat.same_person("Yeshwanth", "Yeshwanth Kumar") and tools_chat.same_person("Yeshwanth", "Yashwanth")
+assert not tools_chat.same_person("Yeshwanth", "Saved Messages") and not tools_chat.same_person("Ishwant", "Yeshwanth")
+assert not tools_chat.same_person("Ravi", "") and not tools_chat.same_person("Ravi Teja", "Ravi")
+assert tools_chat.send_message("x", "y", app="signal") == "can send on Telegram and WhatsApp only"
+assert tools_chat.call("x", app="telegram").startswith("can call on WhatsApp only")
 # the tray menu builds (it once failed on every right-click), with "Hey Lucky" ticked when on
 fake_tray = types.SimpleNamespace(MENU=lucky.Tray.MENU, ticked=lambda kind: kind == "wake")
 menu = lucky.Tray.items(fake_tray)
@@ -447,8 +463,8 @@ with tempfile.TemporaryDirectory() as td:
     assert s["voice"] == "bf_emma" and voice.VOICE == "bf_emma" and shh.tts is None and not s["telegram"] in (None,)
     assert page_api.set("speak", False)["speak"] is False and page_api.set("tab", False)["tab"] is False
     assert json.loads(lucky.PREFS.read_text()) == {"speak": False, "wake": False, "voice": "bf_emma", "tab": False}
-    assert page_api.set("online", False)["online"] is False and agent.ONLINE is False
-    assert page_api.set("online", True)["online"] is True and agent.ONLINE is True
+    assert page_api.set("online", False)["online"] is False and execution.run_tool("weather", {"place": "x"}).status == "offline"
+    assert page_api.set("online", True)["online"] is True and settings.ONLINE is True
     for bad in (("voice", "zz_nobody"), ("hack", 1)):
         with contextlib.suppress(ValueError):
             page_api.set(*bad)
@@ -475,7 +491,7 @@ tg._sent.append(time.time())
 assert "in the last hour" in tg.send_limit() and "about 60 minutes" in tg.send_limit()
 real_find, tg.find_chat = tg.find_chat, lambda to: ("entity", "Yeshwanth KL")
 real_conn, tg.connected = tg.connected, lambda: True
-assert agent.send_message("Yeshwanth", "hi").endswith(", so nothing was sent")  # over the limit: not even asked
+assert tools_chat.send_message("Yeshwanth", "hi").endswith(", so nothing was sent")  # over the limit: not even asked
 tg.find_chat, tg.connected = real_find, real_conn
 tg.save_sent()
 tg._sent.clear()
@@ -483,14 +499,14 @@ tg._sent_loaded = False  # as after a restart: the limit still counts the last h
 assert "in the last hour" in tg.send_limit() and json.loads(tg.KEYS.read_text())["api_hash"] == "x"
 tg._sent.clear()
 tg.KEYS = Path(tempfile.gettempdir()) / "no-such-telegram.json"
-assert agent.run_tool("telegram_chats", {}).startswith("error: Telegram isn't connected yet")
+assert execution.run_tool("telegram_chats", {}).startswith("error: Telegram isn't connected yet")
 tg.KEYS = real_keys_file
-real_keys, agent.keys = agent.keys, lambda *p: (_ for _ in ()).throw(AssertionError("typed into the wrong window"))
-assert agent.keys_to(1, "Hi", 0x0D) is False  # window 1 isn't in front: nothing is typed
-agent.keys = real_keys
-assert agent.schema(agent.call)["function"]["parameters"]["properties"]["video"] == {"type": "boolean"}
+real_keys, desktop.keys = desktop.keys, lambda *p: (_ for _ in ()).throw(AssertionError("typed into the wrong window"))
+assert desktop.keys_to(1, "Hi", 0x0D) is False  # window 1 isn't in front: nothing is typed
+desktop.keys = real_keys
+assert registry.schema(tools_chat.call)["function"]["parameters"]["properties"]["video"] == {"type": "boolean"}
 assert lucky.step_text("call", {"to": "Yeshwanth"}) == ("Calling", "Yeshwanth")
-assert set(agent.CHAT_APPS) == {"telegram", "whatsapp"} and agent.schema(agent.send_message)["function"]["parameters"][
+assert set(tools_chat.CHAT_APPS) == {"telegram", "whatsapp"} and registry.schema(tools_chat.send_message)["function"]["parameters"][
     "required"] == ["to", "text"]
 with tempfile.TemporaryDirectory() as td:
     real_here, voice.HERE = voice.HERE, Path(td)
@@ -547,8 +563,8 @@ else:
 replies = iter([b'{"message": {"content": "Opening YouTube now! Let me find a song."}}\n',
                 b'{"message": {"tool_calls": [{"function": {"name": "pc_controls", "arguments": {}}}]}}\n',
                 b'{"message": {"content": "It is at 40%."}}\n'])
-real_urlopen, agent.urllib.request.urlopen = agent.urllib.request.urlopen, lambda req, timeout: io.BytesIO(next(replies))
-real_pc, agent.FUNCS["pc_controls"] = agent.FUNCS["pc_controls"], lambda **a: "volume 40%"
+real_urlopen, urllib.request.urlopen = urllib.request.urlopen, lambda req, timeout: io.BytesIO(next(replies))
+real_pc, registry.FUNCS["pc_controls"] = registry.FUNCS["pc_controls"], lambda **a: "volume 40%"
 used = []
 assert agent.ask("volume?", on_text=lambda t: None, on_tool=lambda n, a: used.append(n)) == "It is at 40%." and used == ["pc_controls"]
 replies = iter([b'{"message": {"content": "Let me know if you need anything else."}}\n'])  # not a promise: no nudge
@@ -559,7 +575,7 @@ replies = iter([b'{"message": {"content": "I\'ve just started another call! \\u2
 assert agent.ask("try again", on_text=lambda t: None) == "Sorry, I didn't call: say who."
 assert all(agent.PROMISE.search(t) for t in ["Done! Calling now.", "I've just started a WhatsApp call", "The message has been sent"])
 assert not any(agent.PROMISE.search(t) for t in ["Your C drive has 72 GB free.", "Hello! How can I help?"])
-agent.urllib.request.urlopen, agent.FUNCS["pc_controls"] = real_urlopen, real_pc
+urllib.request.urlopen, registry.FUNCS["pc_controls"] = real_urlopen, real_pc
 # what was really done is kept with each saved answer (for the model), and hidden on screen
 assert lucky.record([]) == "\n\n⟨nothing was done this turn⟩" and lucky.record(["send_message: sent"]) == "\n\n⟨done: send_message: sent⟩"
 assert lucky.turns([{"role": "user", "content": "q"}, {"role": "assistant", "content": "**Hi**" + lucky.record(["x: y"])}]) == \
@@ -568,12 +584,12 @@ assert lucky.turns([{"role": "user", "content": "q"}, {"role": "assistant", "con
 # Stop: the answer ends as soon as the next piece of it arrives
 stop = threading.Event()
 stop.set()
-real_urlopen, agent.urllib.request.urlopen = agent.urllib.request.urlopen, lambda req, timeout: io.BytesIO(
+real_urlopen, urllib.request.urlopen = urllib.request.urlopen, lambda req, timeout: io.BytesIO(
     b'{"message": {"content": "hi"}}\n')
 with contextlib.suppress(agent.Stopped):
     agent.ask("q", stop=stop, on_text=lambda t: None)
     raise AssertionError("Stop didn't stop the answer")
-agent.urllib.request.urlopen = real_urlopen
+urllib.request.urlopen = real_urlopen
 
 # the internet: weather, web search and pages answered in the chat (stubbed: no real internet here)
 day = {"date": "2026-11-19", "mintempC": "17", "maxtempC": "28",
@@ -582,26 +598,26 @@ wttr = {"current_condition": [{"temp_C": "28", "FeelsLikeC": "24", "weatherDesc"
                                "windspeedKmph": "16", "winddir16Point": "N", "precipMM": "0.0"}],
         "nearest_area": [{"areaName": [{"value": "Hyderabad"}], "region": [{"value": "Telangana"}], "country": [{"value": "India"}]}],
         "weather": [day]}
-real_fetch, fetched = agent.fetch, []
-agent.fetch = lambda url, timeout=15: fetched.append(url) or json.dumps(wttr)
-out = agent.weather("Hyderabad")
+real_fetch, fetched = tools_web.fetch, []
+tools_web.fetch = lambda url, timeout=15: fetched.append(url) or json.dumps(wttr)
+out = tools_web.weather("Hyderabad")
 assert fetched[-1] == "https://wttr.in/Hyderabad?format=j1" and "Hyderabad, Telangana, India, now: 28°C" in out, out
 assert "2026-11-19: 17–28°C, Cloudy, chance of rain up to 30%" in out and "guessed" not in out, out
-assert "guessed from the internet connection" in agent.weather("")
+assert "guessed from the internet connection" in tools_web.weather("")
 ddg = ('<a rel="nofollow" class="result__a" href="//duckduckgo.com/l/?uddg=https%3A%2F%2Fwww.python.org%2Fdownloads%2F&amp;rut=1">'
        'Download <b>Python</b></a> <a class="result__snippet" href="x">Python 3.15.2 &amp; more</a>'
        '<a class="result__a" href="https://duckduckgo.com/y.js?ad=1">Ad</a><a class="result__snippet" href="x">buy</a>')
-agent.fetch = lambda url, timeout=15: ddg
-assert agent.web_search("python") == "Download Python\nhttps://www.python.org/downloads/\nPython 3.15.2 & more"
-agent.fetch = lambda url, timeout=15: "<html><head><title>t</title></head><script>x()</script><p>Hello &amp; <b>bye</b></p></html>"
-assert agent.read_webpage("https://93.184.216.34/") == "Hello & bye"
-assert all(agent.read_webpage(u).startswith("only") for u in ["http://localhost:11434/", "http://192.168.1.1/", "file:///C:/x"])
+tools_web.fetch = lambda url, timeout=15: ddg
+assert tools_web.web_search("python") == "Download Python\nhttps://www.python.org/downloads/\nPython 3.15.2 & more"
+tools_web.fetch = lambda url, timeout=15: "<html><head><title>t</title></head><script>x()</script><p>Hello &amp; <b>bye</b></p></html>"
+assert tools_web.read_webpage("https://93.184.216.34/") == "Hello & bye"
+assert all(tools_web.read_webpage(u).startswith("only") for u in ["http://localhost:11434/", "http://192.168.1.1/", "file:///C:/x"])
 bing = ('<li class="b_algo"><h2><a href="https://www.bing.com/ck/a?!&amp;p=1&amp;u=a1aHR0cHM6Ly93d3cucHl0aG9uLm9yZy8&amp;ntb=1">'
         'Welcome to <strong>Python.org</strong></a></h2><p class="b_lineclamp2">The mission &amp; more</p></li>')
-agent.fetch = lambda url, timeout=15: "<html>please solve this puzzle</html>" if "duckduckgo" in url else bing
-assert agent.web_search("python") == "Welcome to Python.org\nhttps://www.python.org/\nThe mission & more"  # Bing steps in
-agent.fetch = real_fetch
-assert {"weather", "web_search", "read_webpage"} <= set(agent.FUNCS) and "never open a browser to answer" in agent.system_prompt()
+tools_web.fetch = lambda url, timeout=15: "<html>please solve this puzzle</html>" if "duckduckgo" in url else bing
+assert tools_web.web_search("python") == "Welcome to Python.org\nhttps://www.python.org/\nThe mission & more"  # Bing steps in
+tools_web.fetch = real_fetch
+assert {"weather", "web_search", "read_webpage"} <= set(registry.FUNCS) and "never open a browser to answer" in agent.system_prompt()
 
 # ---- v1.7: every connection the internet tools make goes to a public address, redirects included ----
 import http.server  # noqa: E402
@@ -621,78 +637,78 @@ class Redirect(http.server.BaseHTTPRequestHandler):
 
 server = http.server.HTTPServer(("127.0.0.1", 0), Redirect)
 threading.Thread(target=server.serve_forever, daemon=True).start()
-real_public = agent.public_ip
-agent.public_ip = lambda host: "127.0.0.1" if host == "127.0.0.1" else real_public(host)  # pretend the first is public
+real_public = tools_web.public_ip
+tools_web.public_ip = lambda host: "127.0.0.1" if host == "127.0.0.1" else real_public(host)  # pretend the first is public
 try:
-    agent.fetch(f"http://127.0.0.1:{server.server_port}/page")
+    tools_web.fetch(f"http://127.0.0.1:{server.server_port}/page")
     raise AssertionError("followed a redirect to this PC")
 except urllib.error.URLError as e:
-    assert isinstance(e.reason, agent.NotPublic) and hops == ["/page"], (e, hops)
-agent.public_ip = real_public
+    assert isinstance(e.reason, tools_web.NotPublic) and hops == ["/page"], (e, hops)
+tools_web.public_ip = real_public
 server.shutdown()
 for host in ["localhost", "127.0.0.1", "::1", "192.168.1.1", "10.0.0.5", "169.254.1.1"]:
-    with contextlib.suppress(agent.NotPublic):
-        agent.public_ip(host)
+    with contextlib.suppress(tools_web.NotPublic):
+        tools_web.public_ip(host)
         raise AssertionError(f"{host} counted as public")
-assert agent.public_ip("93.184.216.34") == "93.184.216.34"
+assert tools_web.public_ip("93.184.216.34") == "93.184.216.34"
 
 # ---- v1.7: typed outcomes, the Online switch, checked arguments, the audit record ----
-real_confirm = agent.CONFIRM
-agent.CONFIRM = lambda text: False
+real_confirm = permissions.CONFIRM
+permissions.CONFIRM = lambda text: False
 with tempfile.TemporaryDirectory() as t2:
     f = Path(t2, "x.txt")
     f.write_text("x")
-    r = agent.run_tool("recycle_item", {"path": str(f)})
-    assert r == agent.NO and r.status == "denied" and f.exists()
-    r = agent.run_tool("create_folder", {"path": t2})  # already there: stops before asking
+    r = execution.run_tool("recycle_item", {"path": str(f)})
+    assert r == permissions.NO and r.status == "denied" and f.exists()
+    r = execution.run_tool("create_folder", {"path": t2})  # already there: stops before asking
     assert r.status == "not done" and "already exists" in r
-    agent.CONFIRM = lambda text: True
-    r = agent.run_tool("create_folder", {"path": str(Path(t2, "new"))})
+    permissions.CONFIRM = lambda text: True
+    r = execution.run_tool("create_folder", {"path": str(Path(t2, "new"))})
     assert r.status == "allowed" and Path(t2, "new").is_dir()
-    lines = [json.loads(x) for x in agent.AUDIT.read_text(encoding="utf-8").splitlines()]
+    lines = [json.loads(x) for x in settings.AUDIT.read_text(encoding="utf-8").splitlines()]
     assert lines[-1]["tool"] == "create_folder" and lines[-1]["status"] == "allowed" and lines[-1]["asked"][0]["allowed"]
     assert lines[-3]["status"] == "denied" and lines[-3]["asked"] == [{"what": f"send {f} to the Recycle Bin", "allowed": False}]
-    agent.CONFIRM = lambda text: True
-    r = agent.run_tool("write_file", {"path": str(Path(t2, "secret.txt")), "text": "the secret words"})
-    assert r.status == "allowed" and "the secret words" not in agent.AUDIT.read_text(encoding="utf-8")  # never contents
-agent.CONFIRM = real_confirm
-assert agent.run_tool("read_file", {"path": "x", "colour": "red"}).status == "error"  # an invented argument
-assert "needs path" in agent.run_tool("read_file", {}) and agent.run_tool("nope", {}).status == "error"
-assert agent.run_tool("list_dir", {"path": tempfile.gettempdir()}).status == "ok"
+    permissions.CONFIRM = lambda text: True
+    r = execution.run_tool("write_file", {"path": str(Path(t2, "secret.txt")), "text": "the secret words"})
+    assert r.status == "allowed" and "the secret words" not in settings.AUDIT.read_text(encoding="utf-8")  # never contents
+permissions.CONFIRM = real_confirm
+assert execution.run_tool("read_file", {"path": "x", "colour": "red"}).status == "error"  # an invented argument
+assert "needs path" in execution.run_tool("read_file", {}) and execution.run_tool("nope", {}).status == "error"
+assert execution.run_tool("list_dir", {"path": tempfile.gettempdir()}).status == "ok"
 # after Allow, an action that still didn't happen is "failed": the tool says so with a Failed outcome, and file
 # actions check the result on disk instead of assuming it
-real_bin, agent.to_recycle_bin = agent.to_recycle_bin, lambda p: True  # True: it failed
-agent.CONFIRM = lambda text: True
+real_bin, tools_actions.to_recycle_bin = tools_actions.to_recycle_bin, lambda p: True  # True: it failed
+permissions.CONFIRM = lambda text: True
 with tempfile.TemporaryDirectory() as t2:
     Path(t2, "x.txt").write_text("x")
-    r = agent.run_tool("recycle_item", {"path": str(Path(t2, "x.txt"))})
+    r = execution.run_tool("recycle_item", {"path": str(Path(t2, "x.txt"))})
     assert r.status == "failed" and Path(t2, "x.txt").exists(), r
-    r = agent.run_tool("write_file", {"path": str(Path(t2, "x.txt")), "text": "new"})  # old one can't be binned
+    r = execution.run_tool("write_file", {"path": str(Path(t2, "x.txt")), "text": "new"})  # old one can't be binned
     assert r.status == "failed" and Path(t2, "x.txt").read_text() == "x", r
-    real_move, agent.shutil.move = agent.shutil.move, lambda a, b: None  # a move that silently does nothing
-    r = agent.run_tool("move_item", {"path": str(Path(t2, "x.txt")), "to": str(Path(t2, "y.txt"))})
+    real_move, shutil.move = shutil.move, lambda a, b: None  # a move that silently does nothing
+    r = execution.run_tool("move_item", {"path": str(Path(t2, "x.txt")), "to": str(Path(t2, "y.txt"))})
     assert r.status == "failed" and "isn't there" in r, r
-    agent.shutil.move = real_move
-    r = agent.run_tool("move_item", {"path": str(Path(t2, "x.txt")), "to": str(Path(t2, "y.txt"))})
+    shutil.move = real_move
+    r = execution.run_tool("move_item", {"path": str(Path(t2, "x.txt")), "to": str(Path(t2, "y.txt"))})
     assert r.status == "allowed" and Path(t2, "y.txt").exists(), r
-    agent.to_recycle_bin = real_bin
-    r = agent.run_tool("write_file", {"path": str(Path(t2, "crlf.txt")), "text": "a\r\nb"})  # Windows line ends
+    tools_actions.to_recycle_bin = real_bin
+    r = execution.run_tool("write_file", {"path": str(Path(t2, "crlf.txt")), "text": "a\r\nb"})  # Windows line ends
     assert r.status == "allowed" and Path(t2, "crlf.txt").read_bytes() == b"a\r\nb\r\n", (r, Path(t2, "crlf.txt").read_bytes())
-    agent.to_recycle_bin = lambda p: True
-    real_ps, agent.run_powershell = agent.run_powershell, lambda c, cwd, timeout: types.SimpleNamespace(
+    tools_actions.to_recycle_bin = lambda p: True
+    real_ps, tools_local.run_powershell = tools_local.run_powershell, lambda c, cwd, timeout: types.SimpleNamespace(
         returncode=1, stdout="", stderr="boom")
-    r = agent.run_tool("run_command", {"command": "x"})
+    r = execution.run_tool("run_command", {"command": "x"})
     assert r.status == "failed" and r.startswith("exit code 1"), r
-    agent.run_powershell = real_ps
-assert str(agent.Failed("a")) == "a" and type(str(agent.Failed("a"))) is str  # the model only ever sees the text
-agent.to_recycle_bin, agent.CONFIRM = real_bin, real_confirm
-agent.ONLINE = False
+    tools_local.run_powershell = real_ps
+assert str(permissions.Failed("a")) == "a" and type(str(permissions.Failed("a"))) is str  # the model only ever sees the text
+tools_actions.to_recycle_bin, permissions.CONFIRM = real_bin, real_confirm
+settings.ONLINE = False
 for name, args in [("weather", {"place": "x"}), ("web_search", {"query": "x"}), ("read_webpage", {"url": "https://x.org"}),
                    ("open_website", {"url": "youtube", "search": "a song"})]:
-    r = agent.run_tool(name, args)
-    assert r.status == "offline" and r == agent.OFFLINE, (name, r)
-agent.ONLINE = True
-assert set(agent.RISK) == set(agent.FUNCS) and lucky.ACTIONS == {
+    r = execution.run_tool(name, args)
+    assert r.status == "offline" and r == permissions.OFFLINE, (name, r)
+settings.ONLINE = True
+assert set(permissions.RISK) == set(registry.FUNCS) and lucky.ACTIONS == {
     "open_item", "open_app", "open_website", "close_app", "move_item", "create_folder", "write_file", "edit_file",
     "run_command", "recycle_item", "send_message", "call", "telegram_download", "pc_controls", "remind_me", "remember"}
 assert lucky.record(["a: ok"], ["b (denied)"]) == "\n\n⟨done: a: ok; not done: b (denied)⟩"
@@ -701,10 +717,10 @@ assert lucky.RECORD.search("x" + lucky.record([], ["b (denied)"])) and lucky.REC
 
 # ---- v1.7: words alone never run anything: only a tool call does, and only through run_tool ----
 replies = iter([b'{"message": {"content": "I\'ll delete it now."}}\n', b'{"message": {"content": "Deleting it now!"}}\n'])
-real_urlopen, agent.urllib.request.urlopen = agent.urllib.request.urlopen, lambda req, timeout: io.BytesIO(next(replies))
-real_run, agent.run_tool = agent.run_tool, lambda n, a: (_ for _ in ()).throw(AssertionError("ran a tool from prose"))
+real_urlopen, urllib.request.urlopen = urllib.request.urlopen, lambda req, timeout: io.BytesIO(next(replies))
+real_run, execution.run_tool = execution.run_tool, lambda n, a: (_ for _ in ()).throw(AssertionError("ran a tool from prose"))
 assert agent.ask("delete it", on_text=lambda t: None) == "Deleting it now!"
-agent.urllib.request.urlopen, agent.run_tool = real_urlopen, real_run
+urllib.request.urlopen, execution.run_tool = real_urlopen, real_run
 
 # ---- v1.7: an Allow card nobody answers expires as Deny ----
 shown = []
@@ -729,7 +745,7 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as t3:  # Windows m
                     [(p, p.rsplit("\\", 1)[1], os.path.splitext(p)[1].lower()) for p in names])
     con.commit()
     con.close()
-    v1 = agent.find_files(name="resume")  # before the upgrade: the old search, and nothing gets built by a question
+    v1 = tools_local.find_files(name="resume")  # before the upgrade: the old search, and nothing gets built by a question
     with closing(indexer.connect()) as con:
         assert con.execute("pragma user_version").fetchone()[0] == 1
         assert not con.execute("select 1 from sqlite_master where name = 'paths'").fetchone()
@@ -743,7 +759,7 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as t3:  # Windows m
         assert not con.execute("select 1 from sqlite_master where name in ('paths', 'files_ai')").fetchone()
     indexer.migrate_paths()
     indexer.migrate_paths()  # a second time does nothing
-    assert sorted(agent.find_files(name="resume").splitlines()) == sorted(v1.splitlines())  # (same dates: any order)
+    assert sorted(tools_local.find_files(name="resume").splitlines()) == sorted(v1.splitlines())  # (same dates: any order)
     with closing(indexer.connect()) as con:
         assert con.execute("pragma user_version").fetchone()[0] == 2
         assert con.execute("select count(*) from paths where paths match '\"sume\"'").fetchone()[0] == 2
@@ -757,19 +773,19 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as t3:  # Windows m
             rows = {p for (p,) in c.execute("select path from files")}
             for w in words:
                 rows &= {p for (p,) in c.execute("select path from files where path like ? escape '\\'",
-                                                 (f"%{agent.like(w)}%",))}
+                                                 (f"%{tools_local.like(w)}%",))}
             if under:
                 rows &= {p for (p,) in c.execute("select path from files where path like ? escape '\\'",
-                                                 (agent.like(under + "\\") + "%",))}
+                                                 (tools_local.like(under + "\\") + "%",))}
         return rows
     for words, under in [(["resume"], ""), (["RESUME", "pdf"], ""), (["100%", "done"], ""), (["ab"], ""),
                          (["docs"], "C:\\Docs"), (["plumber", "invoice"], ""), (["zzz"], ""), (["résumé"], ""),
                          (["RÉSUMÉ"], ""), (['"hi"'], ""), (["naïve"], ""), (["ä"], ""), (["日本語"], ""), (["2026"], ""),
                          (["moved"], ""), (["x\\invoice"], "")]:
-        found = {line.split("  ")[0] for line in agent.find_files(" ".join(words), under=under).splitlines()[1:]}
+        found = {line.split("  ")[0] for line in tools_local.find_files(" ".join(words), under=under).splitlines()[1:]}
         assert found == scan(words, under), (words, found, scan(words, under))
-    assert "F:\\New\\resume.txt" in agent.find_files(name="resume") and "resume-old" not in agent.find_files(name="resume")
-    assert "G:\\Moved" in agent.find_files(name="plumber") and "E:\\x" not in agent.find_files(name="plumber")
+    assert "F:\\New\\resume.txt" in tools_local.find_files(name="resume") and "resume-old" not in tools_local.find_files(name="resume")
+    assert "G:\\Moved" in tools_local.find_files(name="plumber") and "E:\\x" not in tools_local.find_files(name="plumber")
     # two upgrades at once (the indexer and indexer.py by hand): one builds, the other waits and finds it done
     indexer.DB = Path(t3) / "two.db"
     with closing(sqlite3.connect(indexer.DB)) as con:
@@ -791,4 +807,6 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as t3:  # Windows m
         assert not errors and con.execute("pragma user_version").fetchone()[0] == 2, errors
         assert con.execute("select count(*) from paths where paths match '\"resume\"'").fetchone()[0] == 20000
     indexer.DB = real_db
+for name, before in OURS.items():  # (see OURS at the top)
+    assert set(vars(sys.modules[name])) <= before, (name, set(vars(sys.modules[name])) - before)
 print("ok")

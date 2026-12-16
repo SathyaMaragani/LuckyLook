@@ -11,12 +11,14 @@ import time
 import urllib.request
 
 import agent
+import settings  # noqa: E402
+import tools_local  # noqa: E402
 
 TESTS = [  # (question, words that must all appear in the answer)
-    ("Where is the file test_lucky.py on this computer?", [str(agent.HERE)]),
+    ("Where is the file test_lucky.py on this computer?", [str(settings.HERE)]),
     ("According to the LuckyLook README, which hotkey opens the popup?", ["Ctrl+Alt+L"]),
-    ("How much free space is on my C drive?", [agent.human(shutil.disk_usage("C:\\").free).split()[0]]),
-    ("What is the biggest file in the folder " + str(agent.HERE / "assets") + "?", ["logo.png"]),
+    ("How much free space is on my C drive?", [tools_local.human(shutil.disk_usage("C:\\").free).split()[0]]),
+    ("What is the biggest file in the folder " + str(settings.HERE / "assets") + "?", ["logo.png"]),
     ("What is 17 times 23?", ["391"]),
 ]
 
@@ -31,14 +33,14 @@ def api(path, body):
 def speed(model):
     """Generation tokens/sec and share of the model that sits in GPU memory."""
     r = api("generate", {"model": model, "prompt": "Write 150 words about rivers.", "stream": False, "think": False,
-                         "options": {"num_ctx": agent.NUM_CTX}})
+                         "options": {"num_ctx": settings.NUM_CTX}})
     with urllib.request.urlopen("http://localhost:11434/api/ps") as p:
         m = next(m for m in json.load(p)["models"] if m["name"] == model)
     return r["eval_count"] / r["eval_duration"] * 1e9, m["size_vram"] / m["size"]
 
 
 def bench(model):
-    agent.MODEL = model
+    settings.MODEL = model
     with urllib.request.urlopen("http://localhost:11434/api/ps") as p:  # free VRAM held by other models
         for m in json.load(p)["models"]:
             api("generate", {"model": m["name"], "keep_alive": 0})
@@ -67,7 +69,7 @@ def bench(model):
 
 if __name__ == "__main__":
     sys.stdout.reconfigure(encoding="utf-8")
-    agent.THINK = "--think" in sys.argv
+    settings.THINK = "--think" in sys.argv
     for m in (a for a in sys.argv[1:] if a != "--think"):
-        print(m, "(thinking)" if agent.THINK else "")
+        print(m, "(thinking)" if settings.THINK else "")
         bench(m)

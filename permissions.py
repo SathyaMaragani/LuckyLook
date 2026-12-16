@@ -1,0 +1,33 @@
+"""Permissions: how risky each tool is, the Allow/Deny hook every action asks through, and the outcomes
+an action can report besides success (denied, refused, failed, offline)."""
+
+
+def ask_in_terminal(text):
+    return input(f"\nLuckyLook wants to {text}. Allow? [y/N] ").strip().lower() == "y"
+
+
+CONFIRM = ask_in_terminal  # ask() swaps in the popup's Allow/Deny
+NO = "NOT DONE. The user clicked Deny, so nothing changed. Say that it was not done because they said no."
+REFUSED = ('refused. Tell the user exactly: "You\'ve put that folder off limits for me, so I can\'t look in it." '
+           "Don't give any other reason and don't try another way in.")
+
+
+class Failed(str):
+    """What an action returns when, after the user's Allow, it still didn't happen. run_tool records it as failed,
+    so the answer and audit.jsonl never call it done (and no wording has to be matched to find out)."""
+
+# What each tool may do. run_tool goes by this, and lucky.py notes what was done from it.
+#   read    only looks (on this PC, or at the user's Telegram)
+#   online  reads from the internet; refused while ONLINE is off
+#   local   changes something small without asking: the volume, a reminder, a remembered fact
+#   act     changes something or sends something, only after the user's Allow (the tool itself asks, at the right
+#           moment: after its own checks, like the send limit or seeing the right chat on screen)
+RISK = {**dict.fromkeys(["search_content", "search_meaning", "find_files", "find_folders", "read_file", "list_dir",
+                         "system_info", "recent_files", "look_at_image", "look_at_screen", "clipboard", "browser_history",
+                         "telegram_chats", "telegram_read", "telegram_search"], "read"),
+        **dict.fromkeys(["weather", "web_search", "read_webpage"], "online"),
+        **dict.fromkeys(["remember", "remind_me", "pc_controls"], "local"),
+        **dict.fromkeys(["open_item", "open_app", "open_website", "close_app", "move_item", "create_folder", "write_file",
+                         "edit_file", "run_command", "recycle_item", "send_message", "call", "telegram_download"], "act")}
+OFFLINE = ("not looked up: answers from the internet are turned off (⚙ Settings › Answers from the internet). Tell the "
+           "user that, and answer from this PC only.")

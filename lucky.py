@@ -59,6 +59,12 @@ os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
 import webview  # noqa: E402
 
 import agent  # noqa: E402
+import memory  # noqa: E402
+import permissions  # noqa: E402
+import settings  # noqa: E402
+import tools_actions  # noqa: E402
+import tools_local  # noqa: E402
+import tools_web  # noqa: E402
 import indexer  # noqa: E402
 import tg  # noqa: E402
 import voice  # noqa: E402
@@ -279,7 +285,7 @@ def list_chats():
     return out
 
 
-ACTIONS = {name for name, risk in agent.RISK.items() if risk in ("act", "local")}  # tools that change something
+ACTIONS = {name for name, risk in permissions.RISK.items() if risk in ("act", "local")}  # tools that change something
 RECORD = re.compile(r"\n\n⟨(done|nothing was done)[^⟩]*⟩$")
 
 
@@ -316,9 +322,9 @@ def ollama_state():
         with urllib.request.urlopen("http://127.0.0.1:11434/api/ps", timeout=1) as r:
             models = json.load(r)["models"]
     except OSError:
-        return {"state": "off", "name": agent.MODEL}
-    m = next((m for m in models if m["name"].startswith(agent.MODEL)), None)
-    return {"state": "ready" if m else "asleep", "name": agent.MODEL,
+        return {"state": "off", "name": settings.MODEL}
+    m = next((m for m in models if m["name"].startswith(settings.MODEL)), None)
+    return {"state": "ready" if m else "asleep", "name": settings.MODEL,
             "vram": round(m["size_vram"] / 1e9, 1) if m else 0, "size": round(m["size"] / 1e9, 1) if m else 0}
 
 
@@ -345,7 +351,7 @@ class closing_ro:
 
 def reminders():
     try:
-        items = json.loads(agent.REMINDERS.read_text(encoding="utf-8"))
+        items = json.loads(settings.REMINDERS.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return []
     return sorted(items, key=lambda r: r["at"])[:5]
@@ -457,7 +463,7 @@ class Lucky:
             self.prefs = {"speak": True, "wake": voice.WAKE_WORD}
         self.fullscreen, self.listen_where, self.spoken_turn = False, "popup", False
         voice.VOICE = self.prefs.get("voice", voice.VOICE)  # chosen on the Settings page
-        agent.ONLINE = self.prefs.get("online", agent.ONLINE)
+        settings.ONLINE = self.prefs.get("online", settings.ONLINE)
         self.mic_error = ""  # why "Hey Lucky" couldn't start, for the Settings page
         self.widget_on = self.prefs.get("tab", self.widget_on)
         self.voice = voice.Voice(on_wake=lambda: self.q.put(("wake", None)), on_heard=self.heard,
@@ -557,7 +563,7 @@ class Lucky:
                     meaning_retry = time.time() + 60
             elif pictures and time.time() >= picture_retry and idle() and plugged_in():
                 try:
-                    pictures = indexer.describe_some(agent.look_at_image) > 0
+                    pictures = indexer.describe_some(tools_local.look_at_image) > 0
                     meaning = True  # the new descriptions get meaning vectors too
                 except RuntimeError:  # index busy (by hand): next time
                     pass
@@ -597,7 +603,7 @@ class Lucky:
         while True:
             time.sleep(15)
             if self.tray:
-                for text in agent.due_reminders():
+                for text in memory.due_reminders():
                     self.tray.notify("LuckyLook reminder", text)
 
     def tab_loop(self):
@@ -893,7 +899,7 @@ class Lucky:
         idle_t, total_t = cpu_times()
         d_idle, d_total = idle_t - self.cpu_last[0], total_t - self.cpu_last[1]
         self.cpu_last = (idle_t, total_t)
-        mem = agent.MEMORYSTATUSEX(ctypes.sizeof(agent.MEMORYSTATUSEX))
+        mem = settings.MEMORYSTATUSEX(ctypes.sizeof(settings.MEMORYSTATUSEX))
         ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(mem))
         power = SYSTEM_POWER_STATUS()
         ctypes.windll.kernel32.GetSystemPowerStatus(ctypes.byref(power))
@@ -1006,8 +1012,8 @@ class Api:
             except Exception as e:  # e.g. offline: still shows as connected
                 print(f"telegram: {e!r}", flush=True)
         return {"speak": p["speak"], "wake": p["wake"], "voice": voice.VOICE, "voices": VOICES, "tab": self._l.widget_on,
-                "hotkey": HOTKEY, "model": agent.MODEL, "telegram": linked, "telegram_name": name,
-                "online": agent.ONLINE, "mic_error": self._l.mic_error}
+                "hotkey": HOTKEY, "model": settings.MODEL, "telegram": linked, "telegram_name": name,
+                "online": settings.ONLINE, "mic_error": self._l.mic_error}
 
     def set(self, name, value):
         """Changes one setting from the Settings page; returns them all again."""
@@ -1024,7 +1030,7 @@ class Api:
         elif name == "tab":
             p["tab"] = self._l.widget_on = bool(value)  # tab_loop moves the tab within a second
         elif name == "online":
-            p["online"] = agent.ONLINE = bool(value)
+            p["online"] = settings.ONLINE = bool(value)
         else:
             raise ValueError(f"no setting {name!r}")
         save_prefs(p)
@@ -1064,7 +1070,7 @@ class Api:
 
     def open(self, path):
         if os.path.exists(path):
-            if Path(path).suffix.lower() in agent.RUNS:  # a program only shows in Explorer: clicking never runs it
+            if Path(path).suffix.lower() in tools_actions.RUNS:  # a program only shows in Explorer: clicking never runs it
                 self.reveal(path)
             else:
                 os.startfile(path)
@@ -1074,7 +1080,7 @@ class Api:
             subprocess.Popen(["explorer", "/select,", path])
 
     def url(self, url):
-        agent.edge(url)
+        tools_web.edge(url)
 
     def copy(self, text):
         set_clipboard(text)
@@ -1311,7 +1317,7 @@ def start_menu_shortcut(folder=None):
         if not exe.exists():
             exe = Path(sys.executable).with_name("pythonw.exe")
         q = lambda s: "'" + str(s).replace("'", "''") + "'"  # noqa: E731  a PowerShell string
-        agent.powershell(f"$s = (New-Object -ComObject WScript.Shell).CreateShortcut({q(lnk)}); "
+        tools_local.powershell(f"$s = (New-Object -ComObject WScript.Shell).CreateShortcut({q(lnk)}); "
                          f"$s.TargetPath = {q(exe if exe.exists() else sys.executable)}; "
                          f"$s.Arguments = {q(chr(34) + str(HERE / 'lucky.py') + chr(34) + ' --app')}; "
                          f"$s.WorkingDirectory = {q(HERE)}; $s.IconLocation = {q(HERE / 'assets' / 'logo.ico')}; "

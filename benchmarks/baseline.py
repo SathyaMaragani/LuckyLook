@@ -23,6 +23,8 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 import agent  # noqa: E402
+import settings  # noqa: E402
+import tools_local  # noqa: E402
 import indexer  # noqa: E402
 
 SEARCHES = [dict(name="resume"), dict(name="invoice", ext="pdf"), dict(name="zzqxnotathing"),
@@ -80,7 +82,7 @@ def ms(f, runs=5):
 
 
 def searches():
-    return {json.dumps(q, sort_keys=True): ms(lambda q=q: agent.find_files(**q)) for q in SEARCHES}
+    return {json.dumps(q, sort_keys=True): ms(lambda q=q: tools_local.find_files(**q)) for q in SEARCHES}
 
 
 def walk():
@@ -108,7 +110,7 @@ def model():
         t, first = time.perf_counter(), []
         agent.ask(q, on_text=lambda s: first or first.append(time.perf_counter()))
         out[run] = {"first_word_s": round(first[0] - t, 2) if first else None, "total_s": round(time.perf_counter() - t, 2)}
-    out["model"] = agent.MODEL
+    out["model"] = settings.MODEL
     return out
 
 
@@ -140,7 +142,7 @@ def popup():
 
 def main():
     flags = set(sys.argv[1:])
-    vram, ram = agent.specs()
+    vram, ram = settings.specs()
     result = {"when": time.strftime("%Y-%m-%d %H:%M"), "git": subprocess.run(["git", "rev-parse", "--short", "HEAD"],
               capture_output=True, text=True, cwd=HERE).stdout.strip(),
               "hardware": {"cpu": platform.processor(), "cores": os.cpu_count(), "ram_gb": round(ram, 1),

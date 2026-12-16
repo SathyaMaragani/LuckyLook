@@ -108,14 +108,15 @@ Put overrides in `local_settings.py`: `HOTKEY`, `MODEL`, `ROOTS` (which drives t
 
 **Memory:** LuckyLook itself uses about 270 MB of RAM (its windows are drawn by Windows' web view), about 400 MB while the app window is open, and around 1% of one CPU core when idle. The AI model uses about 5.5 GB of graphics memory while answering, and Ollama unloads it after 5 minutes without questions. The installer also sets `OLLAMA_FLASH_ATTENTION=1` and `OLLAMA_KV_CACHE_TYPE=q8_0`, which halve the memory the model needs for the conversation (512 → 272 MB at LuckyLook's 16k context); they apply from Ollama's next start.
 
-**Which model:** `models.json` maps hardware to a model: by graphics card memory, or by RAM when there's no usable card. Edit it to change the choices for everyone; set `MODEL` in `local_settings.py` to force one on your own PC. To see what your PC gets: `.venv\Scripts\python -c "import agent; print(agent.specs(), agent.MODEL)"`. Any Ollama model with tool calling works. For screen and image questions, it also needs vision. `bench.py` compares models on questions about your PC: `.venv\Scripts\python bench.py qwen3.5:9b qwen3:8b --think`.
+**Which model:** `models.json` maps hardware to a model: by graphics card memory, or by RAM when there's no usable card. Edit it to change the choices for everyone; set `MODEL` in `local_settings.py` to force one on your own PC. To see what your PC gets: `.venv\Scripts\python -c "import settings; print(settings.specs(), settings.MODEL)"`. Any Ollama model with tool calling works. For screen and image questions, it also needs vision. `bench.py` compares models on questions about your PC: `.venv\Scripts\python bench.py qwen3.5:9b qwen3:8b --think`.
 
 ## Files
 
 - `lucky.py`: the popup, the app window, the top tab, the hotkey and tray, and keeping the index fresh. Errors go to `lucky.log`.
 - `voice.py`: the microphone, "Hey Lucky", speech to text and text to speech.
 - `ui/`: how the windows look (`style.css`), the conversation (`chat.js`), and the popup, app and tab pages. Plain files, nothing loaded from the internet.
-- `agent.py`: the model and its tools. Also usable from a terminal: `.venv\Scripts\python agent.py "where is my resume?"`
+- `agent.py`: the conversation with the model. Also usable from a terminal: `.venv\Scripts\python agent.py "where is my resume?"`
+- The tools and the rules around them, one file each: `settings.py` (hardware, model, everything `local_settings.py` can change), `permissions.py` (risk of each tool, Allow/Deny), `registry.py` (the tool list and argument checks), `execution.py` (running a tool), `audit.py` (`audit.jsonl`), `tools_local.py`, `tools_actions.py`, `tools_web.py`, `tools_chat.py`, `desktop.py`, `memory.py`. [docs/architecture.md](docs/architecture.md) shows how they fit together.
 - `indexer.py`: builds `index.db`. Run it by hand for a folder: `.venv\Scripts\python indexer.py D:\Projects`
 - `install.bat` / `install.ps1`: the one-click installer. Safe to run again: it skips what's already done.
 - `models.json`: which AI model fits which hardware.

@@ -1,6 +1,6 @@
 # Copy this file to local_settings.py (or use the tray menu: Private folders and windows…) and remove the # in
 # front of the lines you want. local_settings.py stays on your PC (it's in .gitignore).
-# Any setting at the top of indexer.py, agent.py or lucky.py can be overridden here. Restart LuckyLook
+# Any setting at the top of settings.py, indexer.py or lucky.py can be overridden here. Restart LuckyLook
 # afterwards (tray icon > Restart LuckyLook).
 
 # Folders LuckyLook must never index (not even file names), list, read or search. Environment variables work.

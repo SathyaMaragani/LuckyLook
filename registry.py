@@ -1,0 +1,60 @@
+"""Tool registration and argument checks: the tools the model can call, their schemas (made from each
+function's signature and docstring), and fixing or rejecting the arguments the model sends."""
+import inspect
+
+import desktop
+import memory
+import permissions
+import tools_actions
+import tools_chat
+import tools_local
+import tools_web
+
+
+FUNCS = {f.__name__: f for f in [tools_local.search_content, tools_local.search_meaning, tools_local.find_files, tools_local.find_folders, tools_local.read_file, tools_local.list_dir, tools_local.system_info,
+                                  tools_local.recent_files, tools_local.look_at_image, tools_local.look_at_screen, tools_local.clipboard, tools_local.browser_history, memory.remember,
+                                  tools_web.weather, tools_web.web_search, tools_web.read_webpage,
+                                  memory.remind_me, desktop.pc_controls, tools_chat.send_message, tools_chat.call, tools_chat.telegram_chats, tools_chat.telegram_read,
+                                  tools_chat.telegram_search, tools_chat.telegram_download, tools_actions.open_item, tools_actions.open_app, tools_web.open_website, tools_actions.close_app, tools_actions.move_item, tools_actions.create_folder,
+                                  tools_actions.write_file, tools_actions.edit_file, tools_actions.run_command, tools_actions.recycle_item]}
+TYPES = {str: "string", int: "integer", float: "number", bool: "boolean"}
+assert set(permissions.RISK) == set(FUNCS), "every tool needs a RISK class"
+
+
+def bad_args(fn, args):
+    """Why these arguments don't fit fn, or "" (the model sometimes invents an argument or leaves one out)."""
+    params = inspect.signature(fn).parameters
+    if any(v.kind is v.VAR_KEYWORD for v in params.values()):
+        return ""
+    extra = sorted(set(args) - set(params))
+    missing = [p for p, v in params.items() if v.default is v.empty and v.kind is not v.VAR_POSITIONAL and p not in args]
+    if extra:
+        return f"{fn.__name__} has no argument {', '.join(extra)}; it takes: {', '.join(params)}"
+    return f"{fn.__name__} needs {', '.join(missing)}" if missing else ""
+
+
+def schema(fn):
+    params = list(inspect.signature(fn).parameters.values())
+    return {"type": "function", "function": {
+        "name": fn.__name__, "description": inspect.getdoc(fn),
+        "parameters": {"type": "object",
+                       "properties": {p.name: {"type": TYPES[p.annotation]} for p in params},
+                       "required": [p.name for p in params if p.default is p.empty]}}}
+
+
+SCHEMAS = [schema(f) for f in FUNCS.values()]
+
+
+def typed(fn, args):
+    """The model sometimes sends numbers as text ("0", "40%", "40.0") or yes/no as "true": make them what fn takes."""
+    hints = {p.name: p.annotation for p in inspect.signature(fn).parameters.values()}
+    out = dict(args)
+    for k, v in args.items():
+        kind = hints.get(k)
+        if isinstance(v, str) and kind in (int, float):
+            out[k] = kind(float(v.strip().rstrip("%").strip()))
+        elif isinstance(v, float) and kind is int:
+            out[k] = round(v)
+        elif isinstance(v, str) and kind is bool:
+            out[k] = v.strip().lower() in ("true", "yes", "1", "on")
+    return out
