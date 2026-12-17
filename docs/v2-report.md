@@ -16,9 +16,9 @@ These follow the roadmap at the end of [the v1.9 spec](LuckyLook_v1.9_Agent_Impl
   - Creating the popup on demand would trade that responsiveness for memory, which the spec says not to do.
 - **Outcome:** no host change. The prototype stays as a reference.
 
-## v2.1: connected services (blocked: needs the owner's accounts)
+## v2.1: connected services (first written as blocked; built later, see "Connected services" below)
 
-- **Not built:** Gmail, Google Calendar, Notion, GitHub, Drive, and MCP connectors with scoped permissions. Each needs the owner's own account and authorization.
+- **At first not built:** they need the owner's own accounts. After the owner said "all", read-only connectors were built. They wait for the owner's credentials.
 - **Not faked:** the spec says not to simulate having account access, so there are no stand-ins.
 - **What's ready for them:**
   - the Today panel and the daily briefing take their sources from one place (`today.snapshot()`), and show each source and when it was read;
@@ -35,7 +35,7 @@ These follow the roadmap at the end of [the v1.9 spec](LuckyLook_v1.9_Agent_Impl
 
 ### Not built
 
-- **Computer use** (UI Automation, the browser's page structure). Acting in other programs' windows is exactly what LuckyLook avoids: no simulated keys into unknown windows. A version limited to LuckyLook's own windows would do nothing useful.
+- **Computer use:** first left out, because acting in other programs' windows had been off limits. The owner then asked for it, and it's built with an Allow card per act and no keystrokes into unknown windows (see "Computer control" below).
 - **Workflows the model plans:** templates only so far. A model's plan would have to pass the same `workflows.TOOLS` check and Allow cards.
 
 ## v2.3: proactive assistant, notifications, documents, voice
@@ -86,8 +86,8 @@ These follow the roadmap at the end of [the v1.9 spec](LuckyLook_v1.9_Agent_Impl
 | Item | Status |
 |---|---|
 | v2.0 native migration | Decided: keep the existing host (measured; the prototype is a reference) |
-| v2.1 connected services | Blocked: the owner's accounts and authorization |
-| v2.2 more workflows, project context | "What changed in <project>" built; computer use deliberately not built |
+| v2.1 connected services | Read-only Gmail, Calendar, Drive, GitHub, Notion built; waiting for the owner's credentials |
+| v2.2 more workflows, project context | "What changed in <project>" and computer control (UI Automation, Allow per act) built |
 | v2.3 proactive, notifications, documents | Quiet hours, saving the briefing, Word and PDF documents built; the natural voice was already the default |
 
 ## Live checks after v1.9.0 (December 2026)
@@ -95,6 +95,10 @@ These follow the roadmap at the end of [the v1.9 spec](LuckyLook_v1.9_Agent_Impl
 - **Popup open time** (LuckyLook's own toggle message, 3 opens): 40, 31, 31 ms. Memory 249 MB, idle CPU 1.02% of one core with "Hey Lucky" on.
 - **Microphone:** Windows access is now Allow at all three levels, and "Hey Lucky" starts with no error. But every input device delivers digital silence (peak 0–1 of 32,767) while Windows shows the input unmuted at 59%. That points to the laptop's hardware mic-mute key or a Lenovo Vantage privacy switch. A spoken "Hey Lucky" check waits on that.
 - **Tray menu:** opened through LuckyLook's own tray message, then read through Windows (`MN_GETHMENU`): all 19 items are there in order, with ticks on the chosen mode and "Hey Lucky".
+- **Game → Gaming, live:**
+  - **Setup:** the model was loaded with a 10-minute keep-alive, and `notepad.exe` was put in `GAMES` for the test only (then removed).
+  - **Result:** Notepad came to the front, and within 2 s Ollama listed no model. Gaming mode started and unloaded it, and nothing else would have done that before the 10 minutes were up.
+  - **Not checked live:** the charger/battery switch, which needs the charger unplugged by hand.
 - **Modes, Settings, appearance:** LuckyLook's windows are excluded from screen capture on purpose (`SetWindowDisplayAffinity`), so they can't be checked from screenshots. Opening and restoring the app window was checked through its window state.
 - **Folder permissions:** the project folder now allows only the owner's account, SYSTEM and Administrators, and every file inside inherits that. New files (for example `index.db-wal`, a rewritten `prefs.json`) get it too. No file in the folder is readable by other accounts (checked recursively).
 
@@ -144,4 +148,8 @@ These follow the roadmap at the end of [the v1.9 spec](LuckyLook_v1.9_Agent_Impl
   - **Sending, creating, deleting:** the owner didn't choose between read-only and act. Each act would be an `act` tool with a card.
   - **Drive:** reading file contents.
   - **MCP:** LuckyLook's own tool table already does that job locally.
-- **Not checked live:** no credentials exist yet. Tests use fake API replies only.
+- **Not checked live:** no credentials exist yet. Tests use fake API replies only, and the self-check blanks any real credentials first, so it never reaches the owner's accounts.
+- **Checked against the services' docs:**
+  - GitHub's notifications work only with classic tokens, so `github()` defaults to assigned issues, and the README says which token reads notifications.
+  - Google expires refresh tokens after 7 days while a project is in "Testing", so an expired sign-in is said plainly with how to sign in again.
+  - A refused token (401/403) is a plain error, not a raw HTTP failure.

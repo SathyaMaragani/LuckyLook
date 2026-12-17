@@ -16,6 +16,7 @@ import os
 import secrets
 import sys
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
@@ -43,15 +44,29 @@ def call(url, headers=None, data=None):
     req = urllib.request.Request(url, data=body, headers={"Accept": "application/json", "User-Agent": "LuckyLook",
                                                           **({"Content-Type": "application/json"} if body else {}),
                                                           **(headers or {})})
-    with tools_web.INTERNET.open(req, timeout=20) as r:
-        return json.loads(r.read(5_000_000))
+    try:
+        with tools_web.INTERNET.open(req, timeout=20) as r:
+            return json.loads(r.read(5_000_000))
+    except urllib.error.HTTPError as e:
+        if e.code in (401, 403):
+            raise SignIn(f"{urllib.parse.urlparse(url).hostname} refused the credentials ({e.code}): the token may be "
+                         "expired, revoked, or missing the access this needs") from e
+        raise
+
+
+class SignIn(Exception):
+    """The service turned the credentials down: the user has to sign in again or make a new token."""
 
 
 def google_token():
     if _access.get("until", 0) > time.time() + 60:
         return _access["token"]
     refresh = json.loads(GOOGLE_TOKEN.read_text(encoding="utf-8"))["refresh_token"]
-    got = token_request({"grant_type": "refresh_token", "refresh_token": refresh})
+    try:
+        got = token_request({"grant_type": "refresh_token", "refresh_token": refresh})
+    except urllib.error.HTTPError as e:  # invalid_grant: expired (7 days while the Google project is "Testing") or revoked
+        raise SignIn("Google's sign-in has expired or was revoked: sign in again with "
+                     ".venv\\Scripts\\python connectors.py google") from e
     _access.update(token=got["access_token"], until=time.time() + got.get("expires_in", 3600))
     return _access["token"]
 
@@ -68,10 +83,24 @@ def google(path, **query):
     return call(f"https://www.googleapis.com/{path}?{q}", {"Authorization": f"Bearer {google_token()}"})
 
 
+def plain(fn):
+    """A refused sign-in is said plainly (not a raw HTTP error)."""
+    import functools
+
+    @functools.wraps(fn)
+    def run(*a, **k):
+        try:
+            return fn(*a, **k)
+        except SignIn as e:
+            return f"error: {e}"
+    return run
+
+
 def not_connected(name, how):
     return f"{name} isn't connected. {how} (see connectors.py or the README); until then LuckyLook can't read it"
 
 
+@plain
 def gmail(query: str = "", limit: int = 10):
     """Read the user's Gmail (read-only): the newest emails matching a Gmail search (query like "from:bank",
     "is:unread", "invoice newer_than:7d"; empty = the inbox), with sender, subject, date and a snippet."""
@@ -88,6 +117,7 @@ def gmail(query: str = "", limit: int = 10):
         f"no emails match {query or 'the inbox'}"
 
 
+@plain
 def calendar(days: int = 7):
     """The user's Google Calendar (read-only): events from now through the next days (default 7)."""
     if not connected("google"):
@@ -102,6 +132,7 @@ def calendar(days: int = 7):
         f"no events in the next {days} days"
 
 
+@plain
 def drive_files(query: str = "", limit: int = 15):
     """Files in the user's Google Drive (read-only, names and dates, not contents): the most recently changed, or
     those whose name contains query."""
@@ -115,9 +146,10 @@ def drive_files(query: str = "", limit: int = 15):
     return "\n".join(lines) + f"\n{UNTRUSTED}" if lines else f"no Drive files{' named like ' + query if query else ''}"
 
 
-def github(what: str = "notifications"):
-    """The user's GitHub (read-only): what = "notifications" (unread), "issues" (open issues and pull requests
-    assigned to them) or "repos" (their repositories, recently pushed first)."""
+@plain
+def github(what: str = "issues"):
+    """The user's GitHub (read-only): what = "issues" (open issues and pull requests assigned to them), "repos"
+    (their repositories, recently pushed first) or "notifications" (unread; needs a classic token)."""
     if not connected("github"):
         return not_connected("GitHub", "Put GITHUB_TOKEN in local_settings.py")
     h = {"Authorization": f"Bearer {settings.GITHUB_TOKEN}", "X-GitHub-Api-Version": "2022-11-28"}
@@ -135,6 +167,7 @@ def github(what: str = "notifications"):
     return "\n".join(lines) + f"\n{UNTRUSTED}" if lines else f"no GitHub {what}"
 
 
+@plain
 def notion_search(query: str = "", limit: int = 10):
     """Search the user's Notion (read-only): pages and databases shared with LuckyLook's integration, by title."""
     if not connected("notion"):

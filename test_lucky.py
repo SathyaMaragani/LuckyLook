@@ -1861,6 +1861,10 @@ assert tools_computer.find("") is None and isinstance(tools_computer.windows(), 
 
 # connectors: never faked when not connected; fake API replies only (nothing leaves the PC); ONLINE off refuses
 import connectors
+real_gfile, real_creds = connectors.GOOGLE_TOKEN, {k: getattr(settings, k, None) for k in ("GITHUB_TOKEN", "NOTION_TOKEN", "GOOGLE_CLIENT_ID")}
+connectors.GOOGLE_TOKEN = wtmp / "no_google_token.json"  # the owner's real sign-in and tokens are never used here
+for k in real_creds:
+    setattr(settings, k, "")
 for t in ("gmail", "calendar", "drive_files", "github", "notion_search"):
     assert "isn't connected" in execution.run_tool(t, {}), t
     assert not registry.OPTIONAL[t](), t  # not connected: not offered to the model
@@ -1884,10 +1888,9 @@ def fake_call(url, headers=None, data=None):
     raise AssertionError(url)
 connectors.call, connectors.google_token = fake_call, lambda: "tok"
 settings.GITHUB_TOKEN, settings.NOTION_TOKEN = "gh-test", "nt-test"
-said = execution.run_tool("github", {})
+said = execution.run_tool("github", {"what": "notifications"})
 assert "me/app: PullRequest “Fix login” (review_requested)" in said and asked[-1][1]["Authorization"] == "Bearer gh-test"
 assert "page: Trip plan" in execution.run_tool("notion_search", {"query": "trip"}) and asked[-1][2]["query"] == "trip"
-real_gfile = connectors.GOOGLE_TOKEN
 connectors.GOOGLE_TOKEN, settings.GOOGLE_CLIENT_ID = wtmp / "google_token.json", "cid"
 connectors.GOOGLE_TOKEN.write_text("{}")
 said = execution.run_tool("gmail", {"query": "is:unread"})
@@ -1896,12 +1899,18 @@ assert "metadataHeaders=From&metadataHeaders=Subject" in asked[-1][0]
 assert "Dentist @ Clinic" in execution.run_tool("calendar", {"days": 3})
 assert "Budget (spreadsheet" in execution.run_tool("drive_files", {"query": "Bud'get"}) and "Bud%5C%27get" in asked[-1][0]
 assert {"gmail", "github", "notion_search"} <= {s["function"]["name"] for s in [registry.schema(registry.FUNCS[n]) for n in registry.FUNCS if registry.OPTIONAL.get(n, lambda: True)()]}
+def refused_call(url, headers=None, data=None):
+    raise connectors.SignIn("api.github.com refused the credentials (401): the token may be expired")
+connectors.call = refused_call
+said = execution.run_tool("github", {})
+assert said.startswith("error: api.github.com refused the credentials"), said
+connectors.call = fake_call
 settings.ONLINE = False
 assert execution.run_tool("github", {}).status == "offline" and execution.run_tool("gmail", {}).status == "offline"
 settings.ONLINE = True
 connectors.call, connectors.google_token, connectors.GOOGLE_TOKEN = real_call, real_gtoken, real_gfile
-for k in ("GITHUB_TOKEN", "NOTION_TOKEN", "GOOGLE_CLIENT_ID"):
-    delattr(settings, k)
+for k, v in real_creds.items():
+    setattr(settings, k, v) if v is not None else delattr(settings, k)
 
 for name, before in OURS.items():  # (see OURS at the top)
     assert set(vars(sys.modules[name])) <= before, (name, set(vars(sys.modules[name])) - before)
