@@ -183,6 +183,51 @@ def notion_search(query: str = "", limit: int = 10):
     return "\n".join(lines) + f"\n{UNTRUSTED}" if lines else f"nothing in Notion matches {query}"
 
 
+def connections():
+    """Which services are connected, as which account, and what they can't reach (e.g. no Notion pages shared,
+    an expired Google sign-in). Read-only: it asks each connected service who the credentials belong to."""
+    out = []
+
+    def check(name, fn):
+        try:
+            out.append(f"- {name}: {fn()}")
+        except SignIn as e:
+            out.append(f"- {name}: connected, but {e}")
+        except Exception as e:  # offline, timeout, the service down: said, not hidden
+            out.append(f"- {name}: couldn't check ({type(e).__name__})")
+    if connected("google"):
+        def g():
+            who = google("gmail/v1/users/me/profile").get("emailAddress", "?")
+            days = (time.time() - GOOGLE_TOKEN.stat().st_mtime) / 86400
+            return (f"connected as {who} (Gmail, Calendar, Drive, read-only); signed in {days:.0f} days ago "
+                    "(Google signs out after 7 days while the Google project is in Testing)")
+        check("Google", g)
+    else:
+        out.append("- Google: not connected")
+    if connected("github"):
+        def gh():
+            who = call("https://api.github.com/user", {"Authorization": f"Bearer {settings.GITHUB_TOKEN}"})["login"]
+            note = ("; notifications need a classic token (this one is fine-grained)"
+                    if settings.GITHUB_TOKEN.startswith("github_pat_") else "")
+            return f"connected as {who} (issues, pull requests, repositories, read-only){note}"
+        check("GitHub", gh)
+    else:
+        out.append("- GitHub: not connected")
+    if connected("notion"):
+        def nt():
+            h = {"Authorization": f"Bearer {settings.NOTION_TOKEN}", "Notion-Version": "2022-06-28"}
+            bot = call("https://api.notion.com/v1/users/me", h).get("name", "?")
+            shared = call("https://api.notion.com/v1/search", h, {"page_size": 100}).get("results", [])
+            if not shared:
+                return (f"connected as the integration “{bot}”, but no pages are shared with it, so it can't read "
+                        "anything: share a page with it (⋯ › Connections) — only the pages you want it to read")
+            return f"connected as the integration “{bot}”, {len(shared)}{'+' if len(shared) == 100 else ''} pages shared"
+        check("Notion", nt)
+    else:
+        out.append("- Notion: not connected")
+    return "\n".join(out)
+
+
 def connect_google():
     """Signs in to Google once (in the browser, on Google's own page) and keeps only the refresh token here."""
     verifier = secrets.token_urlsafe(48)

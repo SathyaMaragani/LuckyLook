@@ -146,6 +146,8 @@ def route(question, history=()):
         ext = {"word": ".docx", "docx": ".docx", "pdf": ".pdf"}.get(m[6], ".md")
         path = folder("documents") / "LuckyLook" / f"Daily briefing {datetime.date.today()}{ext}"
         return "write_file", {"path": str(path), "text": today.briefing() + "\n"}, f"Saved the briefing to {path}."
+    if re.fullmatch(r"(which|what) (services|accounts|connections) (are|is) (connected|linked)|(connection|connections|connector) status|show (my )?connections", q):
+        return "connections", {}, None
     if re.fullmatch(r"((give me |show me )?(my |the |a )?(daily|morning) briefing|brief me on (my |the )?day|what'?s on (for )?today)", q):
         return "today", {"do": "briefing"}, None
     m = re.fullmatch(r"(?i)(add|track|save) (a |the )?project (called |named )?(.+?) (at|in) ([a-z]:\\[^?!*\"<>|]*?)[.!]*", question.strip())

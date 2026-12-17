@@ -319,7 +319,7 @@ with tempfile.TemporaryDirectory() as tmp:
     native_now = {(n, p): ws for n, p, ws in tools_local.running()}
     rows = [r for r in csv.reader(io.StringIO(listed)) if len(r) >= 5]
     both = [r for r in rows if (r[0], int(r[1])) in native_now]
-    assert len(both) >= len(rows) - 3, (len(both), len(rows))  # (tasklist itself, its console, a program ending meanwhile)
+    assert len(both) >= len(rows) - max(3, len(rows) // 50), (len(both), len(rows))  # (tasklist itself, its console, programs starting or ending in its 0.5 s)
     assert ("System Idle Process", 0) in native_now and any(p == os.getpid() for _, p in native_now)
     assert "python" in tools_local.system_info("processes").lower()
     assert tools_actions.close_app("ping", force=True) == "closed PING.EXE" and sleeper.wait(5) is not None
@@ -1816,7 +1816,8 @@ class FakeAuto:
     UIAutomationInitializerInThread = contextlib.nullcontext
     ControlFromHandle = staticmethod(lambda h: None)
     WalkControl = staticmethod(lambda root, maxDepth: [(c, 0) for c in fake_ctls])
-real_find, real_uia, real_front = tools_computer.find, tools_computer.uia, desktop.to_front
+real_find, real_uia, real_front, real_screen = tools_computer.find, tools_computer.uia, desktop.to_front, tools_computer.screen_problem
+tools_computer.screen_problem = lambda h: ""
 win = [(7, "notes.txt - Notepad", "Notepad.exe", 4242)]
 tools_computer.find, tools_computer.uia, desktop.to_front = lambda app: win[0] if "note" in app.lower() else None, FakeAuto, lambda h: True
 settings.COMPUTER = False
@@ -1856,7 +1857,24 @@ said = execution.run_tool("use_window", {"app": "notepad", "control": "1"})
 assert said.status == "failed" and "changed or closed" in said and fake_ctls[0].pressed == 1, said
 permissions.CONFIRM = allow
 settings.COMPUTER = False
-tools_computer.find, tools_computer.uia, desktop.to_front = real_find, real_uia, real_front
+settings.COMPUTER = True
+tools_computer.screen_problem = lambda h: "a dialog is open over that window"
+assert "not now: a dialog is open" in tools_computer.use_window("notepad", "1") and fake_ctls[0].pressed == 1
+def disable_then_allow(text):  # the control went grey while the card was open
+    fake_ctls[0].IsEnabled = False; return True
+tools_computer.screen_problem, permissions.CONFIRM = (lambda h: ""), disable_then_allow
+win[0] = (7, "notes.txt - Notepad", "Notepad.exe", 4242)
+said = execution.run_tool("use_window", {"app": "notepad", "control": "Save"})
+assert said.status == "failed" and "was disabled" in said and fake_ctls[0].pressed == 1, said
+fake_ctls[0].IsEnabled = True
+def rename_then_allow(text):
+    fake_ctls[0].Name = "Delete"; return True
+permissions.CONFIRM = rename_then_allow
+said = execution.run_tool("use_window", {"app": "notepad", "control": "Save"})
+assert said.status == "failed" and "changed, went away" in said and fake_ctls[0].pressed == 1, said
+fake_ctls[0].Name, permissions.CONFIRM, settings.COMPUTER = "Save", allow, False
+assert tools_computer.screen_problem.__name__ == "<lambda>" and isinstance(real_screen(0), str)  # a real check runs
+tools_computer.find, tools_computer.uia, desktop.to_front, tools_computer.screen_problem = real_find, real_uia, real_front, real_screen
 assert tools_computer.find("") is None and isinstance(tools_computer.windows(), list)
 
 # connectors: never faked when not connected; fake API replies only (nothing leaves the PC); ONLINE off refuses
@@ -1868,7 +1886,7 @@ for k in real_creds:
 for t in ("gmail", "calendar", "drive_files", "github", "notion_search"):
     assert "isn't connected" in execution.run_tool(t, {}), t
     assert not registry.OPTIONAL[t](), t  # not connected: not offered to the model
-real_call, real_gtoken, asked = connectors.call, connectors.google_token, []
+real_call, real_gtoken, real_google, asked = connectors.call, connectors.google_token, connectors.google, []
 def fake_call(url, headers=None, data=None):
     asked.append((url, headers, data))
     if "api.github.com/notifications" in url:
@@ -1904,6 +1922,26 @@ def refused_call(url, headers=None, data=None):
 connectors.call = refused_call
 said = execution.run_tool("github", {})
 assert said.startswith("error: api.github.com refused the credentials"), said
+connectors.call = fake_call
+def who_call(url, headers=None, data=None):
+    asked.append((url, headers, data))
+    if url.endswith("/gmail/v1/users/me/profile"):
+        return {"emailAddress": "me@example.test"}
+    if url.endswith("api.github.com/user"):
+        return {"login": "octo"}
+    if url.endswith("/v1/users/me"):
+        return {"name": "LuckyLook"}
+    if url.endswith("/v1/search"):
+        return {"results": []}
+    raise AssertionError(url)
+connectors.call, settings.GITHUB_TOKEN = who_call, "github_pat_test"
+connectors.google = lambda path, **q: who_call("https://www.googleapis.com/" + path)
+hit = router.route("which services are connected?", [])
+assert hit == ("connections", {}, None), hit
+said = router.run(hit)
+assert "Google: connected as me@example.test" in said and "GitHub: connected as octo" in said, said
+assert "notifications need a classic token" in said and "no pages are shared with it" in said, said
+connectors.google = real_google
 connectors.call = fake_call
 settings.ONLINE = False
 assert execution.run_tool("github", {}).status == "offline" and execution.run_tool("gmail", {}).status == "offline"

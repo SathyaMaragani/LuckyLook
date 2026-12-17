@@ -66,6 +66,21 @@ def refused(w):
     return ""
 
 
+def screen_problem(h):
+    """Why window h can't be used right now, or "": the PC is locked, or a dialog of its own is open over it
+    (the window is disabled until the dialog closes)."""
+    u = ctypes.windll.user32
+    desk = u.OpenInputDesktop(0, False, 0x0100)  # DESKTOP_SWITCHDESKTOP
+    locked = not desk or not u.SwitchDesktop(desk)  # (switching to the desktop already in front: fails only when locked)
+    if desk:
+        u.CloseDesktop(desk)
+    if locked:
+        return "the PC is locked"
+    if not u.IsWindowEnabled(ctypes.c_void_p(h)):
+        return "a dialog is open over that window: deal with it first, then read_window again"
+    return ""
+
+
 def controls(auto, h):
     """[(number, control, kind, name, value)] of the window's enabled, on-screen controls, in reading order."""
     out = []
@@ -149,13 +164,23 @@ def use_window(app: str, control: str, action: str = "press", text: str = ""):
         n, c, kind, name, _ = pick[0]
         if c.IsPassword:
             return "that's a password field: LuckyLook never types into one"
+        if screen_problem(w[0]):
+            return f"not now: {screen_problem(w[0])}"
         what = {"press": "press", "type": "type into", "toggle": "toggle", "select": "select"}[action]
         card = f"{what} the {kind} “{name}” in {w[1]}" + (f":\n\n{text}\n" if action == "type" else "")
         if not permissions.CONFIRM(card):
             return permissions.NO
-        now = find(app)  # the window may have changed or closed while the card was open
-        if not now or now[0] != w[0] or refused(now):
+        now = find(app)  # the window, and the control, may have changed or closed while the card was open
+        if not now or now[0] != w[0] or now[1] != w[1] or refused(now):
             return permissions.Failed(f"{w[1]} changed or closed before it could be done, so nothing was done")
+        if screen_problem(w[0]):
+            return permissions.Failed(f"not done: {screen_problem(w[0])}")
+        try:
+            same = c.Name == name and c.IsEnabled and not c.IsOffscreen
+        except Exception:  # the control is gone
+            same = False
+        if not same:
+            return permissions.Failed(f"the {kind} “{name}” changed, went away or was disabled, so nothing was done")
         if not desktop.to_front(w[0]):  # clicking Allow put LuckyLook in front
             return permissions.Failed(f"couldn't bring {w[1]} to the front, so nothing was done")
         time.sleep(0.3)

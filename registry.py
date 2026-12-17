@@ -22,10 +22,11 @@ FUNCS = {f.__name__: f for f in [tools_local.search_content, tools_local.search_
                                   tools_chat.telegram_search, tools_chat.telegram_download, tools_actions.open_item, tools_actions.open_app, tools_web.open_website, tools_actions.close_app, tools_actions.move_item, tools_actions.create_folder,
                                   tools_actions.write_file, tools_actions.edit_file, tools_actions.run_command, tools_actions.recycle_item,
                                   tools_computer.read_window, tools_computer.use_window, connectors.gmail, connectors.calendar,
-                                  connectors.drive_files, connectors.github, connectors.notion_search]}
+                                  connectors.drive_files, connectors.github, connectors.notion_search, connectors.connections]}
 OPTIONAL = {"read_window": lambda: settings.COMPUTER, "use_window": lambda: settings.COMPUTER,  # off: not shown to the model
             **{t: (lambda: connectors.connected("google")) for t in ("gmail", "calendar", "drive_files")},
-            "github": lambda: connectors.connected("github"), "notion_search": lambda: connectors.connected("notion")}
+            "github": lambda: connectors.connected("github"), "notion_search": lambda: connectors.connected("notion"),
+            "connections": lambda: any(map(connectors.connected, ("google", "github", "notion")))}
 TYPES = {str: "string", int: "integer", float: "number", bool: "boolean"}
 assert set(permissions.RISK) == set(FUNCS), "every tool needs a RISK class"
 

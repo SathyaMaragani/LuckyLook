@@ -25,7 +25,7 @@ class Failed(str):
 RISK = {**dict.fromkeys(["search_content", "search_meaning", "find_files", "find_folders", "read_file", "list_dir",
                          "system_info", "recent_files", "look_at_image", "look_at_screen", "clipboard", "browser_history",
                          "telegram_chats", "telegram_read", "telegram_search", "read_window"], "read"),
-        **dict.fromkeys(["gmail", "calendar", "drive_files", "github", "notion_search"], "online"),
+        **dict.fromkeys(["gmail", "calendar", "drive_files", "github", "notion_search", "connections"], "online"),
         **dict.fromkeys(["weather", "web_search", "read_webpage"], "online"),
         **dict.fromkeys(["remember", "remind_me", "pc_controls", "add_task", "change_task"], "local"),
         "list_tasks": "read",
