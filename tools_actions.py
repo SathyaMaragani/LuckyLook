@@ -1,8 +1,6 @@
 """Actions on files and apps: open, start, close, move, write, edit, run, create, send to the Recycle
 Bin. Each asks permissions.CONFIRM first and checks the result where it can (a Failed outcome when it didn't happen)."""
-import csv
 import html
-import io
 import json
 import os
 import re
@@ -156,10 +154,8 @@ def run_command(command: str):
 
 def processes(name=""):
     """[(image name, pid)] of running programs whose name contains name, LuckyLook itself left out."""
-    out = subprocess.run(["tasklist", "/fo", "csv", "/nh"], capture_output=True, text=True, creationflags=settings.NO_WINDOW).stdout
     me = {os.getpid(), os.getppid()}
-    return [(r[0], int(r[1])) for r in csv.reader(io.StringIO(out))
-            if len(r) >= 2 and name.lower() in r[0].lower() and int(r[1]) not in me]
+    return [(n, pid) for n, pid, _ in tools_local.running() if name.lower() in n.lower() and pid not in me]
 
 
 def close_app(name: str, force: bool = False):

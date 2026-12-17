@@ -1,0 +1,33 @@
+<!doctype html>
+<html><head><meta charset="utf-8"><title>LuckyLook shell</title>
+<style>
+  body { margin: 0; font: 14px "Segoe UI", sans-serif; background: #1c1c1f; color: #eee; padding: 14px; }
+  input { width: 100%; box-sizing: border-box; padding: 10px; border-radius: 10px; border: 1px solid #444; background: #26262a; color: #eee; font: inherit; }
+  pre { white-space: pre-wrap; font: 12px Consolas, monospace; color: #bbb; max-height: 300px; overflow: auto; }
+</style></head>
+<body>
+<input id="q" placeholder="Find files named… (the one command this experiment carries)" autofocus>
+<pre id="out"></pre>
+<script>
+const invoke = window.__TAURI__.core.invoke;
+async function find(name) {
+  const t = performance.now();
+  const r = await invoke("run_tool", { tool: "find_files", args: { name, limit: 5 } });
+  return { ms: Math.round(performance.now() - t), ...r };
+}
+document.getElementById("q").addEventListener("keydown", async (e) => {
+  if (e.key !== "Enter") return;
+  const r = await find(e.target.value);
+  document.getElementById("out").textContent = `${r.status} · ${r.ms} ms\n\n${r.text}`;
+});
+if (location.search.includes("warm")) find("zzqxnotathing");  // the worker started, then left running (for measuring)
+if (location.search.includes("selftest")) {  // the experiment's own check: JS -> Rust -> Python -> run_tool and back
+  (async () => {
+    const first = await find("zzqxnotathing");   // starts the worker
+    const again = await find("zzqxnotathing");
+    const refused = await invoke("run_tool", { tool: "write_file", args: { path: "C:\\x.txt", text: "x" } }).catch((e) => ({ status: "error", text: String(e) }));
+    await invoke("selftest_done", { report: { first_ms: first.ms, first_status: first.status, again_ms: again.ms, refused: refused.status + ": " + refused.text } });
+  })();
+}
+</script>
+</body></html>

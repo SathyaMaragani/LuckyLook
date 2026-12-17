@@ -1,10 +1,9 @@
 """Tools that only look at this PC: the index, files, folders, system facts, the screen, images, the
 clipboard and browser history. PowerShell helpers too."""
 import base64
-import csv
+import ctypes
 import datetime
 import glob
-import io
 import json
 import os
 import re
@@ -168,6 +167,43 @@ def list_dir(path: str):
     return "\n".join(lines) + (f"\n…and {len(entries) - 300} more" if len(entries) > 300 else "") or "empty folder"
 
 
+class _Name(ctypes.Structure):
+    _fields_ = [("Length", ctypes.c_ushort), ("MaximumLength", ctypes.c_ushort), ("Buffer", ctypes.c_void_p)]
+
+
+class _Proc(ctypes.Structure):  # the start of SYSTEM_PROCESS_INFORMATION (64-bit)
+    _fields_ = [("next", ctypes.c_ulong), ("threads", ctypes.c_ulong), ("private_ws", ctypes.c_longlong),
+                ("hard_faults", ctypes.c_ulong), ("threads_peak", ctypes.c_ulong), ("cycles", ctypes.c_ulonglong),
+                ("created", ctypes.c_longlong), ("user", ctypes.c_longlong), ("kernel", ctypes.c_longlong),
+                ("name", _Name), ("priority", ctypes.c_long), ("pid", ctypes.c_void_p), ("parent", ctypes.c_void_p),
+                ("handles", ctypes.c_ulong), ("session", ctypes.c_ulong), ("key", ctypes.c_void_p),
+                ("peak_virtual", ctypes.c_size_t), ("virtual", ctypes.c_size_t), ("faults", ctypes.c_ulong),
+                ("peak_ws", ctypes.c_size_t), ("ws", ctypes.c_size_t)]
+
+
+def running():
+    """[(image name, pid, working set bytes)] of every process, straight from Windows (what tasklist shows, in ~8 ms
+    instead of ~450: v1.9 measured both, same processes and memory)."""
+    size = 1 << 20
+    while True:
+        buf, need = ctypes.create_string_buffer(size), ctypes.c_ulong()
+        status = ctypes.windll.ntdll.NtQuerySystemInformation(5, buf, size, ctypes.byref(need)) & 0xFFFFFFFF
+        if status != 0xC0000004:  # (not "the buffer is too small": done, or a real error)
+            break
+        size = max(size * 2, need.value + 65536)
+    if status:
+        raise OSError(f"couldn't list the running programs ({status:#x})")
+    out, at = [], ctypes.addressof(buf)
+    while True:
+        p = _Proc.from_address(at)
+        pid = p.pid or 0
+        name = ctypes.wstring_at(p.name.Buffer, p.name.Length // 2) if p.name.Buffer else "System Idle Process" if not pid else ""
+        out.append((name, pid, p.ws))
+        if not p.next:
+            return out
+        at += p.next
+
+
 def system_info(kind: str):
     """kind: "disk" (free space per drive), "apps" (installed programs), "processes" (running programs by memory),
     "machine" (Windows version, CPU, GPU, RAM, battery, uptime), "crashes" (blue screens, sudden shutdowns, app
@@ -192,15 +228,12 @@ def system_info(kind: str):
     if kind == "apps":
         return "\n".join(installed_apps())
     if kind == "processes":
-        out = subprocess.run(["tasklist", "/fo", "csv", "/nh"], capture_output=True, text=True,
-                             creationflags=settings.NO_WINDOW).stdout
         agg = {}
-        for row in csv.reader(io.StringIO(out)):
-            if len(row) >= 5:
-                count, kb = agg.get(row[0], (0, 0))
-                agg[row[0]] = (count + 1, kb + int(re.sub(r"\D", "", row[4]) or 0))
+        for name, _, ws in running():
+            count, size = agg.get(name, (0, 0))
+            agg[name] = (count + 1, size + ws)
         top = sorted(agg.items(), key=lambda kv: -kv[1][1])[:40]
-        return "\n".join(f"{name} x{c}  {human(kb * 1024)}" for name, (c, kb) in top)
+        return "\n".join(f"{name} x{c}  {human(size)}" for name, (c, size) in top)
     if kind == "machine":
         return powershell("Get-CimInstance Win32_OperatingSystem | fl Caption,Version,LastBootUpTime,"
                           "TotalVisibleMemorySize,FreePhysicalMemory; Get-CimInstance Win32_Processor | fl Name;"

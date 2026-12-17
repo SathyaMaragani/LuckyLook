@@ -29,3 +29,4 @@ benchmarks/results/
 
 # The native helper experiment: built locally with cargo, never committed
 native/**/target/
+native/**/gen/

@@ -516,6 +516,9 @@ class Lucky:
         for loop in (self.hotkey_loop, self.pump, self.tab_loop, self.frost_loop):
             threading.Thread(target=loop, daemon=True).start()
         events.publish("startup")
+        threading.Timer(20, lambda: print("threads: " + ", ".join(  # (for profiling: Windows thread id -> what it runs)
+            f"{t.native_id}={getattr(getattr(t, '_target', None), '__name__', t.name)}" for t in threading.enumerate()),
+            flush=True)).start()
         for url in (settings.OLLAMA, indexer.OLLAMA_EMBED):
             if ollama_note(url):
                 print(f"Ollama address: {ollama_note(url)}", flush=True)

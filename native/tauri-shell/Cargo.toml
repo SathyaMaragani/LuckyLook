@@ -1,0 +1,19 @@
+[package]
+name = "lucky-shell"
+version = "0.1.0"
+edition = "2021"
+description = "v1.9 Phase F experiment: a Tauri host for LuckyLook (tray, hotkey, lazy popup, notification, one command over stdin/stdout to a Python worker). Not used by LuckyLook."
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon"] }
+tauri-plugin-global-shortcut = "2"
+tauri-plugin-notification = "2"
+serde_json = "1"
+
+[profile.release]
+opt-level = "s"
+lto = true
+strip = true

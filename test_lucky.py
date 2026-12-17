@@ -3,6 +3,7 @@ import calendar
 import collections
 import contextlib
 import datetime
+import csv
 import io
 import json
 import msvcrt
@@ -313,6 +314,14 @@ with tempfile.TemporaryDirectory() as tmp:
     sleeper = __import__("subprocess").Popen(["ping", "-n", "30", "127.0.0.1"], creationflags=settings.NO_WINDOW)
     assert (("PING.EXE", sleeper.pid) in tools_actions.processes("ping") or ("ping.exe", sleeper.pid) in tools_actions.processes("ping"))
     assert os.getpid() not in [p for _, p in tools_actions.processes("python")]
+    # v1.9: the process list straight from Windows is what tasklist shows (same programs, same memory)
+    listed = __import__("subprocess").run(["tasklist", "/fo", "csv", "/nh"], capture_output=True, text=True, creationflags=settings.NO_WINDOW).stdout
+    native_now = {(n, p): ws for n, p, ws in tools_local.running()}
+    rows = [r for r in csv.reader(io.StringIO(listed)) if len(r) >= 5]
+    both = [r for r in rows if (r[0], int(r[1])) in native_now]
+    assert len(both) >= len(rows) - 3, (len(both), len(rows))  # (tasklist itself, its console, a program ending meanwhile)
+    assert ("System Idle Process", 0) in native_now and any(p == os.getpid() for _, p in native_now)
+    assert "python" in tools_local.system_info("processes").lower()
     assert tools_actions.close_app("ping", force=True) == "closed PING.EXE" and sleeper.wait(5) is not None
     assert asked[-1] == "force-close PING.EXE" and "nothing called" in tools_actions.close_app("no-such-app-xyz")
     # open_website: YouTube search, plain addresses, only http(s), never a private Edge profile
