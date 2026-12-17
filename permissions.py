@@ -24,12 +24,14 @@ class Failed(str):
 #           moment: after its own checks, like the send limit or seeing the right chat on screen)
 RISK = {**dict.fromkeys(["search_content", "search_meaning", "find_files", "find_folders", "read_file", "list_dir",
                          "system_info", "recent_files", "look_at_image", "look_at_screen", "clipboard", "browser_history",
-                         "telegram_chats", "telegram_read", "telegram_search"], "read"),
+                         "telegram_chats", "telegram_read", "telegram_search", "read_window"], "read"),
+        **dict.fromkeys(["gmail", "calendar", "drive_files", "github", "notion_search"], "online"),
         **dict.fromkeys(["weather", "web_search", "read_webpage"], "online"),
         **dict.fromkeys(["remember", "remind_me", "pc_controls", "add_task", "change_task"], "local"),
         "list_tasks": "read",
         "forget_memory": "act",  # asks first: text in a page or file mustn't be able to wipe what the user saved
         **dict.fromkeys(["open_item", "open_app", "open_website", "close_app", "move_item", "create_folder", "write_file",
-                         "edit_file", "run_command", "recycle_item", "send_message", "call", "telegram_download"], "act")}
+                         "edit_file", "run_command", "recycle_item", "send_message", "call", "telegram_download",
+                         "use_window"], "act")}
 OFFLINE = ("not looked up: answers from the internet are turned off (⚙ Settings › Answers from the internet). Tell the "
            "user that, and answer from this PC only.")

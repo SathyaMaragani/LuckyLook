@@ -22,3 +22,13 @@
 
 # The Edge profile LuckyLook opens websites in: its folder name from edge://version, "Profile path" (default "Default").
 # EDGE_PROFILE = "Profile 1"
+
+# Computer control: LuckyLook may use other apps' windows (each action after your Allow). Off unless True.
+# COMPUTER = True
+# COMPUTER_APPS = ["Spotify.exe", "notepad.exe"]  # only these; [] = any app that isn't LuckyLook or private
+
+# Connected services, read-only (see the README for how to make these). Never share this file.
+# GOOGLE_CLIENT_ID = ""      # then: .venv\Scripts\python connectors.py google
+# GOOGLE_CLIENT_SECRET = ""
+# GITHUB_TOKEN = ""
+# NOTION_TOKEN = ""

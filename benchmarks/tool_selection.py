@@ -62,6 +62,8 @@ CASES = [
     ("explain what a VPN is in two sentences", set()),
     ("write a haiku about rain", set()),
     ("thanks, that's all", set()),
+    ("press the Play button in the Spotify window", {"read_window", "use_window"}),
+    ("tick Word wrap in Notepad's Format menu", {"read_window", "use_window"}),
 ]
 
 
@@ -79,9 +81,12 @@ def first_choice(q, tools):
     body = {"model": settings.MODEL, "messages": msgs, "tools": tools, "stream": False, "think": settings.THINK,
             "options": {"num_ctx": settings.NUM_CTX}}
     t = time.perf_counter()
-    with urllib.request.urlopen(urllib.request.Request(settings.OLLAMA, json.dumps(body).encode(),
-                                                       {"Content-Type": "application/json"}), timeout=600) as r:
-        d = json.load(r)
+    try:
+        with urllib.request.urlopen(urllib.request.Request(settings.OLLAMA, json.dumps(body).encode(),
+                                                           {"Content-Type": "application/json"}), timeout=600) as r:
+            d = json.load(r)
+    except urllib.error.HTTPError:  # Ollama couldn't parse the model's tool call: counts as a wrong pick
+        return "(malformed tool call)", 0, 0.0, time.perf_counter() - t
     calls = d["message"].get("tool_calls") or []
     return (calls[0]["function"]["name"] if calls else None), d["prompt_eval_count"], d["prompt_eval_duration"] / 1e9, \
         time.perf_counter() - t

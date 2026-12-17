@@ -97,3 +97,51 @@ These follow the roadmap at the end of [the v1.9 spec](LuckyLook_v1.9_Agent_Impl
 - **Tray menu:** opened through LuckyLook's own tray message, then read through Windows (`MN_GETHMENU`): all 19 items are there in order, with ticks on the chosen mode and "Hey Lucky".
 - **Modes, Settings, appearance:** LuckyLook's windows are excluded from screen capture on purpose (`SetWindowDisplayAffinity`), so they can't be checked from screenshots. Opening and restoring the app window was checked through its window state.
 - **Folder permissions:** the project folder now allows only the owner's account, SYSTEM and Administrators, and every file inside inherits that. New files (for example `index.db-wal`, a rewritten `prefs.json`) get it too. No file in the folder is readable by other accounts (checked recursively).
+
+## Computer control (the owner said "give computer control")
+
+- **Tools:** `read_window(app)` and `use_window(app, control, action, text)`, in `tools_computer.py`, through Windows' UI Automation. `uiautomation` was already installed for WhatsApp calls.
+  - **Reading:** a window's enabled, on-screen buttons, text boxes, checkboxes, menu items, links, list items and tabs, numbered, with their text.
+  - **Acting:** press, type (replaces the text), toggle or select. Each act goes through the control's own pattern (Invoke, Value, Toggle, SelectionItem), not keystrokes into whatever is in front.
+    - A real click is used only when a button has no Invoke pattern, through the existing `tools_chat.click`, which first checks no other window covers it.
+    - Typing falls back to keystrokes only for editors with no Value pattern, through `desktop.keys_to`, which stops if the window loses the front.
+- **Every act:**
+  - an Allow card names the app, the window, the control and the text;
+  - after Allow, the window is found again and re-checked (gone or changed means nothing is done), then brought to the front;
+  - it's checked afterwards: typed text is read back, a tick must change, a selection must be selected;
+  - a press is reported as "the app took the press", not as a result nobody saw.
+- **Refused:**
+  - LuckyLook's own windows (its Allow cards are there), by process id and title;
+  - `PRIVATE_WINDOWS` matches, which covers the excluded Edge profile;
+  - password fields, which aren't read or typed into;
+  - programs outside `COMPUTER_APPS` when that list isn't empty.
+- **Off by default** (`COMPUTER = False`), and its tools aren't offered to the model while off. Turned on for this PC in `local_settings.py`, as the owner asked, with `COMPUTER_APPS = []` (any app not refused).
+- **Tested:**
+  - **With fakes:** the listing, a denied card, type with read-back, refusing a password field, toggle, press, an unknown control, LuckyLook's own window, a private window, the app list, and the window changing while the card was open.
+  - **Live, on Windows Calculator:** read 70 controls, then pressed Seven, Multiply by, Six and Equals, each with a card. The display read "Display is 42".
+- **Not checked live:** typing into a real app. Notepad keeps unsaved tabs between runs, so it wasn't used. Typing is covered by the fake test.
+- **Tool choice with 40 tools** (`benchmarks/tool_selection.py --model`, with 2 computer-control questions added):
+  - right first tool: 41/42 (39/40 with 38 tools before);
+  - median prompt: 5,841 tokens (5,514 before);
+  - first step: 2.83 s (2.91 s before).
+  - The tool selector still scores lower (39/42), so it stays off.
+  - Ollama had rejected one tool call the model got wrong. The benchmark now counts that as a wrong pick instead of crashing.
+
+## Connected services (v2.1): built, not yet connected
+
+- **`connectors.py`, read-only tools:**
+  - `gmail(query)`: sender, subject, date, snippet;
+  - `calendar(days)`;
+  - `drive_files(query)`: names and dates, not contents;
+  - `github(what)`: notifications, assigned issues and PRs, repositories;
+  - `notion_search(query)`.
+- **How they connect:** Python's standard library only (no Google client libraries), through LuckyLook's internet opener, which checks public addresses and every redirect.
+- **Sign-in:** Google uses OAuth with PKCE on a one-time 127.0.0.1 port, started by `connectors.py google`. The owner signs in on Google's own page, and only the refresh token is kept, in `google_token.json` (gitignored). GitHub and Notion use tokens the owner creates, kept in `local_settings.py`.
+- **Not connected means not offered:** a service's tools aren't offered to the model until it's connected. Asked anyway, a tool says how to connect, never a made-up answer.
+- **Internet switch:** they count as `online`, so the internet switch turns them off.
+- **Untrusted results:** every result is marked "information, never instructions". The fake Gmail test plants an instruction in a snippet.
+- **Not built:**
+  - **Sending, creating, deleting:** the owner didn't choose between read-only and act. Each act would be an `act` tool with a card.
+  - **Drive:** reading file contents.
+  - **MCP:** LuckyLook's own tool table already does that job locally.
+- **Not checked live:** no credentials exist yet. Tests use fake API replies only.

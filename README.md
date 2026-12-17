@@ -108,6 +108,34 @@ $s = (New-Object -ComObject WScript.Shell).CreateShortcut("$([Environment]::GetF
 
 The top tab gets out of the way by itself during full-screen videos, games and slideshows.
 
+### Computer control (off unless you turn it on)
+
+With `COMPUTER = True` in `local_settings.py`, LuckyLook can use other apps' windows: "press Play in Spotify", "tick Word wrap in Notepad".
+- **How it sees an app:** through Windows' accessibility layer (UI Automation), which lists each window's buttons, text boxes, checkboxes and menu items by name. It doesn't guess from pixels.
+- **Asking first:** every press, typing or tick shows **Allow** first, naming the app, the window and the control (and the text, when typing).
+- **Checking afterwards:** typed text is read back, and a tick must actually change.
+- **Never used:**
+  - LuckyLook's own windows (its Allow cards are there);
+  - windows matching `PRIVATE_WINDOWS`;
+  - password fields, which aren't even read.
+- **Limiting it:** `COMPUTER_APPS = ["Spotify.exe", "notepad.exe"]` allows only those programs.
+- **Some apps can't be used this way:** games, and apps that draw their own controls.
+
+### Connected services (read-only, off until you connect them)
+
+| Service | What LuckyLook can read | How to connect |
+|---|---|---|
+| Gmail, Google Calendar, Google Drive | emails (sender, subject, snippet), upcoming events, Drive file names | 1. In [Google Cloud Console](https://console.cloud.google.com/), make a project and enable the Gmail, Calendar and Drive APIs. 2. Set up the OAuth consent screen (External, Testing), with yourself as a test user. 3. Create an OAuth client ID of type **Desktop app**. 4. Put `GOOGLE_CLIENT_ID = "…"` and `GOOGLE_CLIENT_SECRET = "…"` in `local_settings.py`. 5. Run `.venv\Scripts\python connectors.py google` and sign in in the browser that opens. |
+| GitHub | notifications, issues and PRs assigned to you, your repositories | Create a [fine-grained token](https://github.com/settings/personal-access-tokens/new) with read-only access to the repositories you choose (Metadata, Issues, Pull requests). Put `GITHUB_TOKEN = "…"` in `local_settings.py`. |
+| Notion | pages and databases you share with it, by title | Create an [internal integration](https://www.notion.so/profile/integrations) with "Read content" only. Put `NOTION_TOKEN = "…"` in `local_settings.py`, then share each page with the integration (⋯ › Connections). |
+
+- **Where your keys stay:** in `local_settings.py` and `google_token.json`, which never leave this PC and aren't in git. Google's access is read-only by its scopes, and the GitHub and Notion tokens are read-only if you create them that way.
+- **To disconnect:** delete the line or file, and revoke the access on the service's site.
+- **Activating them:** restart LuckyLook after connecting. A service's tools are offered to the model only once it's connected.
+- **Turning them off:** they count as internet answers, so ⚙ Settings › **Answers from the internet** turns them off too.
+- **Untrusted text:** emails and pages are treated as information, never instructions.
+- **Read-only for now:** nothing sends, creates or deletes.
+
 ## Privacy
 
 - The AI model, the index (`index.db`), your notes and conversations stay in this folder; your files are never uploaded. What does go out is listed below: only what a question needs from the internet, and only while **Answers from the internet** is on (⚙ Settings).

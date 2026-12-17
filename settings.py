@@ -61,6 +61,8 @@ HISTORY = [os.path.expandvars(r"%LOCALAPPDATA%\Microsoft\Edge\User Data\*\Histor
 # Window titles blacked out in look_at_screen's screenshots (PowerShell -like patterns, e.g. an Edge profile you keep
 # private: "* - Work - Microsoft*"). Set your own in local_settings.py.
 PRIVATE_WINDOWS = []
+COMPUTER = False  # computer control (read_window, use_window): other apps' windows, through UI Automation, each act after Allow
+COMPUTER_APPS = []  # e.g. ["notepad.exe", "Spotify.exe"]: only these; [] = any app that isn't LuckyLook or private
 # The Edge profile open_website uses: its folder in Edge's User Data ("Default", "Profile 1"; see edge://version).
 # Never a PRIVATE one: without this, Edge would open the page in whichever profile was used last.
 EDGE_PROFILE = "Default"
