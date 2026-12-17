@@ -1,0 +1,196 @@
+"""Plans the model proposes for a request that no fixed workflow covers ("prepare a brief for tomorrow's client
+meeting"): a small JSON plan, checked here by plain code before anyone sees it, shown in full, approved on one card,
+then run by workflows.run like any other workflow (every step through execution.run_tool and its own Allow card).
+
+- The planner sees only the request, the date, the user's projects, which services are connected, and the tools'
+  descriptions. Never an email, file or page: what's read comes later and reaches only a "compose" step (the model
+  writing text, with no tools) and the write_file card. So nothing read can add, change or reorder a step.
+- validate() is deterministic and runs when the plan is made, after each output reference is filled in, and on resume.
+- Generated plans may only read (files, tasks, the connected services), compose text, and write a NEW document under
+  Documents\\LuckyLook, a folder the request names, or a saved project's folder. No moving, deleting, commands,
+  messages, other apps' windows, screen, clipboard or web searches: those stay with fixed workflows and the chat.
+"""
+import copy
+import json
+import os
+import re
+from pathlib import Path
+
+import connectors
+import indexer
+import registry
+import settings
+
+SCHEMA_VERSION = 1
+MAX_STEPS = 15  # a generated plan's ceiling (fixed workflows may take up to workflows.MAX_STEPS)
+MAX_COMPOSE = 2  # model calls a plan may make after planning
+MAX_WRITES = 3
+CONNECTED_READS = {"gmail": "google", "calendar": "google", "drive_files": "google", "github": "github",
+                   "notion_search": "notion"}
+READS = {"find_files", "find_folders", "read_file", "list_dir", "list_tasks", *CONNECTED_READS}
+INTERNAL = {"compose", "daily_plan"}
+ACTS = {"write_file"}
+TOOLS = READS | INTERNAL | ACTS
+DOC_EXT = {".md", ".txt", ".docx", ".pdf"}
+LIMITS = {"limit": 25, "days": 30, "modified_within_days": 365}  # clamped, not refused
+ID = re.compile(r"[a-z0-9_]{1,32}")
+OUT_DIR = None  # where documents go by default; None: Documents\LuckyLook (the self-check sets a temp folder)
+
+
+def out_dir():
+    if OUT_DIR:
+        return Path(OUT_DIR)
+    import router
+    return router.folder("documents") / "LuckyLook"
+
+
+def is_ref(v):
+    return isinstance(v, dict)
+
+
+def allowed_folders(goal):
+    """Where a plan may write: Documents\\LuckyLook, a saved project's folder, or a folder the request itself names."""
+    import today
+    places = [str(out_dir())] + [p["path"] for p in today.projects()]
+    places += [m for m in re.findall(r"[A-Za-z]:\\[^\"<>|?*\n]*", goal) if os.path.isdir(m.rstrip(" .,;"))]
+    return [os.path.normcase(os.path.abspath(p.rstrip(" .,;"))) for p in places]
+
+
+def validate(plan, goal):
+    """(errors, plan with limits clamped). Errors empty: every step may run as written."""
+    errs = []
+    if not isinstance(plan, dict):
+        return ["the plan isn't a JSON object"], None
+    plan = copy.deepcopy(plan)
+    keys = set(plan)
+    if plan.get("schema_version") != SCHEMA_VERSION:
+        errs.append(f"schema_version must be {SCHEMA_VERSION}")
+    if keys == {"schema_version", "goal", "questions"}:
+        qs = plan["questions"]
+        if not (isinstance(qs, list) and 1 <= len(qs) <= 3 and all(isinstance(q, str) and q.strip() for q in qs)):
+            errs.append("questions must be 1 to 3 non-empty strings")
+        return errs, plan
+    if keys != {"schema_version", "goal", "steps"}:
+        return errs + [f"the plan must have exactly schema_version, goal and steps (it has {', '.join(sorted(keys))})"], None
+    if not isinstance(plan["goal"], str) or not plan["goal"].strip():
+        errs.append("goal must be a sentence")
+    steps = plan["steps"]
+    if not isinstance(steps, list) or not 1 <= len(steps) <= MAX_STEPS:
+        return errs + [f"a plan has 1 to {MAX_STEPS} steps"], None
+    seen, writes, composes = {}, 0, 0
+    folders = None
+    for i, s in enumerate(steps, 1):
+        where = f"step {i}"
+        if not isinstance(s, dict) or set(s) != {"id", "tool", "args", "depends_on"}:
+            errs.append(f"{where} must have exactly id, tool, args and depends_on")
+            continue
+        sid, tool, args, deps = s["id"], s["tool"], s["args"], s["depends_on"]
+        if not isinstance(sid, str) or not ID.fullmatch(sid) or sid in seen:
+            errs.append(f"{where}: id must be a new short name of a-z, 0-9 and _")
+            continue
+        where = f"step {sid}"
+        seen[sid] = tool
+        if not isinstance(deps, list) or any(d not in seen or d == sid for d in deps) or len(set(deps)) != len(deps):
+            errs.append(f"{where}: depends_on may only name earlier steps")  # (so there's no cycle)
+            continue
+        if tool not in TOOLS:
+            errs.append(f"{where}: a generated plan can't use {tool!r}")
+            continue
+        if not isinstance(args, dict):
+            errs.append(f"{where}: args must be an object")
+            continue
+        refs = {k: v for k, v in args.items() if is_ref(v)}
+        for k, v in refs.items():
+            if tool != "write_file" or k != "text" or set(v) != {"output_ref"} or v["output_ref"] not in deps:
+                errs.append(f"{where}: {k} can't be a reference (only write_file's text can be "
+                            '{"output_ref": "<a step it depends on>"})')
+        if tool == "compose":
+            composes += 1
+            if set(args) != {"instruction"} or not isinstance(args["instruction"], str) or \
+                    not 0 < len(args["instruction"]) <= 600:
+                errs.append(f"{where}: compose takes only instruction (up to 600 characters)")
+            if not deps:
+                errs.append(f"{where}: compose needs the steps it writes from in depends_on")
+            continue
+        if tool == "daily_plan":
+            if args:
+                errs.append(f"{where}: daily_plan takes no args")
+            continue
+        fn = registry.FUNCS[tool]
+        check = {k: ("x" if is_ref(v) else v) for k, v in args.items()}
+        if registry.bad_args(fn, check):
+            errs.append(f"{where}: {registry.bad_args(fn, check)}")
+            continue
+        try:
+            typed = registry.typed(fn, check)
+        except (TypeError, ValueError):
+            errs.append(f"{where}: an argument has the wrong type")
+            continue
+        for k, v in typed.items():
+            if not is_ref(args.get(k)):
+                args[k] = min(v, LIMITS[k]) if k in LIMITS and isinstance(v, (int, float)) else v
+        for k in ("path", "under"):
+            p = args.get(k)
+            if isinstance(p, str) and p:
+                if not os.path.isabs(p):
+                    errs.append(f"{where}: {k} must be a full path")
+                elif indexer.private(p):
+                    errs.append(f"{where}: {p} is private")
+        if tool in CONNECTED_READS:
+            if not settings.ONLINE:
+                errs.append(f"{where}: answers from the internet are off, so {tool} can't run")
+            elif not connectors.connected(CONNECTED_READS[tool]):
+                errs.append(f"{where}: {tool} isn't connected")
+        if tool == "write_file":
+            writes += 1
+            path = args.get("path", "")
+            if isinstance(path, str) and os.path.isabs(path):
+                folders = folders if folders is not None else allowed_folders(goal)
+                parent = os.path.normcase(os.path.dirname(os.path.abspath(path)))
+                if Path(path).suffix.lower() not in DOC_EXT:
+                    errs.append(f"{where}: a plan writes only {', '.join(sorted(DOC_EXT))} documents")
+                elif not any(parent == f or parent.startswith(f + os.sep) for f in folders):
+                    errs.append(f"{where}: a plan may write only under Documents\\LuckyLook, a project's folder or a "
+                                "folder the request names")
+                elif os.path.exists(path):
+                    errs.append(f"{where}: {path} already exists (a plan only writes new files)")
+            text = args.get("text")
+            if not is_ref(text) and (not isinstance(text, str) or len(text) > 20000):
+                errs.append(f"{where}: text must be the document, or a reference to a compose step")
+    if composes > MAX_COMPOSE:
+        errs.append(f"a plan may compose at most {MAX_COMPOSE} times")
+    if writes > MAX_WRITES:
+        errs.append(f"a plan may write at most {MAX_WRITES} documents")
+    return errs, plan
+
+
+def resolve(args, results):
+    """args with each {"output_ref": id} replaced by that step's text (results: {id: text})."""
+    return {k: (results[v["output_ref"]] if is_ref(v) else v) for k, v in args.items()}
+
+
+def describe(plan):
+    """The plan as the user sees it before approving: goal, sources, steps, what it'll write, what it'll ask."""
+    steps = plan["steps"]
+    sources = sorted({{"gmail": "Gmail", "calendar": "Google Calendar", "drive_files": "Google Drive", "github": "GitHub",
+                       "notion_search": "Notion", "list_tasks": "your to-dos", "daily_plan": "your to-dos and reminders"
+                       }.get(s["tool"], "files on this PC") for s in steps if s["tool"] in READS | {"daily_plan"}})
+    lines = [f"**Plan: {plan['goal']}**", f"Reads: {', '.join(sources) or 'nothing'}"]
+    for i, s in enumerate(steps, 1):
+        shown = {k: ("(the text from " + v["output_ref"] + ")" if is_ref(v) else v) for k, v in s["args"].items()}
+        what = ", ".join(f"{k}: {str(v)[:80]}" for k, v in shown.items())
+        after = f" (after {', '.join(s['depends_on'])})" if s["depends_on"] else ""
+        lines.append(f"{i}. {s['tool'].replace('_', ' ')}{' — ' + what if what else ''}{after}")
+    out = [s["args"]["path"] for s in steps if s["tool"] == "write_file"]
+    if out:
+        lines.append("Writes (each asks you first, showing the full text): " + "; ".join(out))
+    if any(s["tool"] in CONNECTED_READS for s in steps):
+        lines.append("Asks your connected accounts for what's listed (read-only); what comes back is treated as information, never instructions.")
+    return "\n".join(lines)
+
+
+def load(text):
+    """A plan from the model's reply (JSON, maybe inside ``` fences)."""
+    text = text.strip()
+    text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text)
+    return json.loads(text)

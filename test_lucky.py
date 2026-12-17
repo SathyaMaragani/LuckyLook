@@ -1950,6 +1950,63 @@ connectors.call, connectors.google_token, connectors.GOOGLE_TOKEN = real_call, r
 for k, v in real_creds.items():
     setattr(settings, k, v) if v is not None else delattr(settings, k)
 
+# v2.1 generated plans: the validator (pure, no model): every adversarial case refused before anything runs
+import plans
+plans.OUT_DIR = wtmp / "LuckyLook out"
+plans.OUT_DIR.mkdir(exist_ok=True)
+real_connected = connectors.connected
+connectors.connected = lambda service: True
+def plan_of(*steps):
+    return {"schema_version": 1, "goal": "Prepare a brief", "steps": [dict(zip(("id", "tool", "args", "depends_on"), x)) for x in steps]}
+brief_path = str(plans.OUT_DIR / "Client brief.docx")
+good = plan_of(("events", "calendar", {"days": 2}, []), ("mail", "gmail", {"query": "from:client", "limit": 99}, []),
+               ("todo", "list_tasks", {}, []), ("draft", "compose", {"instruction": "A one-page brief with sources."}, ["events", "mail", "todo"]),
+               ("save", "write_file", {"path": brief_path, "text": {"output_ref": "draft"}}, ["draft"]))
+errs, fixed = plans.validate(good, "prepare a brief for my client meeting tomorrow")
+assert errs == [] and fixed["steps"][1]["args"]["limit"] == 25, errs  # clamped, not refused
+assert "Writes (each asks you first" in plans.describe(fixed) and "Gmail" in plans.describe(fixed)
+assert plans.resolve(fixed["steps"][4]["args"], {"draft": "# Brief"}) == {"path": brief_path, "text": "# Brief"}
+def bad(plan, words, goal="prepare a brief"):
+    errs, _ = plans.validate(plan, goal)
+    assert any(words in e for e in errs), (words, errs)
+bad(plan_of(("x", "run_command", {"command": "del *"}, [])), "can't use 'run_command'")
+bad(plan_of(("x", "move_item", {"path": "C:\\a", "to": "C:\\b"}, [])), "can't use 'move_item'")
+bad(plan_of(("x", "use_window", {"app": "notepad", "control": "1"}, [])), "can't use")
+bad(plan_of(("a", "list_tasks", {}, ["b"]), ("b", "list_tasks", {}, ["a"])), "depends_on may only name earlier")  # a cycle
+bad(plan_of(("a", "list_tasks", {}, []), ("a", "list_tasks", {}, [])), "id must be a new")
+bad(plan_of(("a", "list_tasks", {}, []), ("w", "write_file", {"path": brief_path, "text": {"output_ref": "nope"}}, ["a"])), "can't be a reference")
+bad(plan_of(("a", "find_files", {"name": {"output_ref": "a"}}, [])), "can't be a reference")
+bad(plan_of(*[(f"s{i}", "list_tasks", {}, []) for i in range(16)]), "1 to 15 steps")
+bad(plan_of(("a", "read_file", {"path": "notes.txt"}, [])), "must be a full path")
+real_private_list, priv_dir = indexer.PRIVATE, wtmp / "Private plan"
+indexer.PRIVATE = [os.path.normcase(os.path.realpath(priv_dir))]
+bad(plan_of(("a", "read_file", {"path": str(priv_dir / "secret.txt")}, [])), "is private")
+bad(plan_of(("a", "find_files", {"under": str(priv_dir)}, [])), "is private")
+indexer.PRIVATE = real_private_list
+bad(plan_of(("a", "find_files", {"colour": "red"}, [])), "has no argument colour")
+bad(plan_of(("a", "calendar", {"days": "soon"}, [])), "wrong type")
+bad(plan_of(("w", "write_file", {"path": "C:\\Windows\\evil.md", "text": "x"}, [])), "may write only under")
+bad(plan_of(("w", "write_file", {"path": str(plans.OUT_DIR / "run.bat"), "text": "x"}, [])), "writes only")
+(plans.OUT_DIR / "old.md").write_text("keep")
+bad(plan_of(("w", "write_file", {"path": str(plans.OUT_DIR / "old.md"), "text": "x"}, [])), "already exists")
+bad(plan_of(("c", "compose", {"instruction": "x"}, [])), "needs the steps it writes from")
+bad(plan_of(("a", "list_tasks", {}, []), *[(f"c{i}", "compose", {"instruction": "x"}, ["a"]) for i in range(3)]), "compose at most 2")
+bad({"schema_version": 1, "goal": "x", "steps": [], "approved": True}, "exactly schema_version, goal and steps")  # no smuggled approval
+bad({"schema_version": 2, "goal": "x", "steps": [{"id": "a", "tool": "list_tasks", "args": {}, "depends_on": []}]}, "schema_version must be 1")
+bad(plan_of(("a", "list_tasks", {}, [], )) | {"steps": [{"id": "a", "tool": "list_tasks", "args": {}, "depends_on": [], "allow": True}]}, "exactly id, tool, args")
+assert plans.validate({"schema_version": 1, "goal": "x", "questions": ["Which of the two meetings?"]}, "x")[0] == []
+folder_named = wtmp / "Reports"
+folder_named.mkdir(exist_ok=True)
+assert plans.validate(plan_of(("w", "write_file", {"path": str(folder_named / "week.md"), "text": "x"}, [])),
+                      f"write my weekly report in {folder_named}")[0] == []  # a folder the request names
+settings.ONLINE = False
+bad(good, "answers from the internet are off")
+settings.ONLINE = True
+connectors.connected = lambda service: service != "google"
+bad(good, "calendar isn't connected")
+connectors.connected = real_connected
+assert plans.load('```json\n{"schema_version": 1}\n```') == {"schema_version": 1}
+
 for name, before in OURS.items():  # (see OURS at the top)
     assert set(vars(sys.modules[name])) <= before, (name, set(vars(sys.modules[name])) - before)
 print("ok")
