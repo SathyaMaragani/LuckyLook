@@ -273,6 +273,8 @@ body.busy .send { opacity: 1; background: var(--layer-2); color: var(--fg); }
 .card .btn { width: 100%; margin-top: 10px; display: flex; align-items: center; justify-content: center; gap: 6px; }
 .rem { display: flex; gap: 8px; font-size: 12.5px; padding: 4px 0; }
 .rem time { color: var(--accent); font-variant-numeric: tabular-nums; flex: none; }
+.rem .x { margin-left: auto; flex: none; width: 22px; height: 22px; border-radius: 6px; color: var(--dim); }
+.rem .x:hover { background: var(--layer-2); color: var(--fg); }
 
 /* ---------- the app's Settings page ---------- */
 .settings-btn { margin-top: auto; background: none; border-color: transparent; color: var(--dim); }

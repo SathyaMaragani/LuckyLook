@@ -40,6 +40,7 @@ import modes  # noqa: E402
 import tool_select  # noqa: E402
 import tasks  # noqa: E402
 import workflows  # noqa: E402
+import today  # noqa: E402
 import settings  # noqa: E402
 import tools_actions  # noqa: E402
 import tools_chat  # noqa: E402
@@ -1195,7 +1196,7 @@ real_tdb, settings.TASKS_DB = settings.TASKS_DB, wtmp / "v1" / "tasks.db"
 with closing(memory.open_db(settings.TASKS_DB, tasks.MIGRATIONS[:1])) as con:
     con.execute("insert into jobs(kind, payload, local_at, due_utc, created, updated) values ('notify', 'kept', '2030-01-01 09:00', 0, '', '')")
 with closing(tasks.connect()) as con:
-    assert con.execute("pragma user_version").fetchone()[0] == 2 and con.execute("select payload from jobs").fetchone()[0] == "kept"
+    assert con.execute("pragma user_version").fetchone()[0] == len(tasks.MIGRATIONS) and con.execute("select payload from jobs").fetchone()[0] == "kept"
 with closing(memory.open_db(settings.TASKS_DB, tasks.MIGRATIONS[:1])) as con:
     assert con.execute("select count(*) from jobs").fetchone()[0] == 1
 settings.TASKS_DB = real_tdb
@@ -1243,10 +1244,10 @@ said = workflows.start("briefing", "no such project anywhere")
 assert workflows.workflow(workflows.latest())["status"] == "failed" and "couldn't find a folder" in said
 assert router.route(f"brief me on {proj}", [])[0] == "workflow" and router.route("brief me on the weather", []) is None
 # 2. plan my day: from the task list and today's reminders, no model
-today = f"{datetime.date.today()}"
-tasks.add_task("pay rent", due=today)
+day = f"{datetime.date.today()}"
+tasks.add_task("pay rent", due=day)
 tasks.add_task("renew the passport form", due="2020-01-01")
-tasks.add_job("call the plumber", f"{today} 23:59")
+tasks.add_job("call the plumber", f"{day} 23:59")
 said = workflows.start("daily_plan")
 assert "Overdue:" in said and "renew the passport form" in said and "pay rent" in said and "call the plumber" in said
 assert [s["tool"] for s in workflows.steps(workflows.latest())] == ["list_tasks", "daily_plan"]
@@ -1341,6 +1342,45 @@ workflows.start("organize", str(dl5))
 assert len(list((dl5 / "Documents").iterdir())) == 2
 workflows.MAX_MOVES = real_moves
 assert "workflow w" in router.run(router.route("workflow status", []))
+# ---- v1.9 phase E: Today (to-dos, reminders, workflows, projects, recent activity), the daily briefing ----
+assert "Added the project Apollo" in router.run(router.route(f"add project Apollo at {proj}", []))
+assert today.add_project("apollo", str(proj)).startswith("error: there's already")
+assert today.add_project("Nowhere", str(wtmp / "nope")).startswith("error")
+real_private = indexer.private
+indexer.private = lambda p: p == str(wtmp / "Downloads") or real_private(p)  # a real folder, off limits
+assert today.add_project("Secret", str(wtmp / "Downloads")).startswith("refused")
+indexer.private = real_private
+assert today.add_project("Root", wtmp.drive + "\\").startswith("Added") and today.project_path("Root") == wtmp.drive + "\\"
+today.remove_project("Root")
+tasks.add_task("write the beta notes", project="Apollo")
+real_audit, settings.AUDIT = settings.AUDIT, wtmp / "audit.jsonl"
+settings.AUDIT.write_text(json.dumps({"time": "2027-01-04T09:15:00", "tool": "move_item", "status": "allowed",
+                                      "asked": [{"what": "move a to b", "allowed": True}]}) + "\n{cut", encoding="utf-8")
+snap = today.snapshot()
+assert [p["name"] for p in snap["projects"]] == ["Apollo"] and snap["projects"][0]["open"] == 1 and snap["projects"][0]["changed"]
+assert any(t["title"] == "renew the passport form" for t in snap["tasks"]["late"]) and snap["activity"][0]["what"] == "move a to b"
+assert any("overdue" in s for s in snap["suggestions"]) and any("resume the workflow" in s for s in snap["suggestions"])
+said = router.run(router.route("daily briefing", []))
+assert "To-dos:" in said and "Apollo: 1 open to-dos" in said and "Workflows to finish:" in said and "on this PC" in said
+today.SUGGEST = False
+assert today.snapshot()["suggestions"] == [] and "resume the workflow" not in today.briefing()
+today.SUGGEST = True
+assert router.route("brief me on Apollo", [])[1]["target"] == str(proj)  # a project's name finds its folder
+real_private = indexer.private  # put off limits later: not shown, not looked at
+indexer.private = lambda p: p == str(proj) or real_private(p)
+assert today.projects() == []
+indexer.private = real_private
+# the daily briefing notification: a scheduled job, worked out when due, no model; missed ones aren't shown late
+assert today.schedule("08:00") == "08:00" and today.briefing_time() == "08:00"
+bj = next(j for j in tasks.jobs() if j["text"] == "Daily briefing")
+at = datetime.datetime.strptime(bj["at"], tasks.FMT).timestamp()
+got = tasks.tick(at, lambda t: None)
+assert any(g.startswith("Today: ") and "overdue" in g for g in got), got
+tasks.tick(at + 3 * 86400, lambda t: None)
+assert not any(g.startswith("Today") for g in tasks.tick(at + 3 * 86400 + 60, lambda t: None))  # skipped, not caught up
+assert today.schedule("") == "" and today.briefing_time() == ""
+assert "Removed the project Apollo" in router.run(router.route("remove project Apollo", [])) and proj.is_dir()
+settings.AUDIT = real_audit
 permissions.CONFIRM, indexer.DB = real_confirm, real_db
 urllib.request.urlopen = real_urlopen
 

@@ -63,6 +63,7 @@ import agent  # noqa: E402
 import events  # noqa: E402
 import memory  # noqa: E402
 import tasks  # noqa: E402
+import today  # noqa: E402
 import workflows  # noqa: E402
 import modes  # noqa: E402
 import pc_events  # noqa: E402
@@ -475,6 +476,7 @@ class Lucky:
         self.status, self.status_at = "", 0.0
         self.cpu_last = cpu_times()
         self.counts, self.counts_at = {}, 0.0
+        self.today_cache, self.today_at = {}, 0.0
         self.widget_on, self.tab_gone, self.tab_at, self.tab_goal = WIDGET, False, None, None
         self.frost_last = {}
         try:  # the popup's conversation from before the last restart
@@ -490,6 +492,7 @@ class Lucky:
         voice.VOICE = self.prefs.get("voice", voice.VOICE)  # chosen on the Settings page
         settings.ONLINE = self.prefs.get("online", settings.ONLINE)
         settings.MEMORY = self.prefs.get("memory", settings.MEMORY)
+        today.SUGGEST = self.prefs.get("suggest", True)
         modes.start(self.prefs.get("mode", settings.MODE))
         self.mic_error = ""  # why "Hey Lucky" couldn't start, for the Settings page
         self.widget_on = self.prefs.get("tab", self.widget_on)
@@ -998,10 +1001,20 @@ class Lucky:
             "cpu": round(100 * (1 - d_idle / d_total)) if d_total else 0,
             "ram": {"pct": mem.load, "total": round(mem.total / 2 ** 30)},
             "battery": None if power.flag & 128 else {"pct": power.percent, "charging": power.ac == 1},
-            "drives": drives(), "reminders": reminders(),
+            "drives": drives(), "reminders": reminders(), "today": self.today(),
             "index": {**self.counts, "last": last, "next": last + REINDEX_HOURS * 3600 if last else 0,
                       "status": self.status if now - self.status_at < 15 else ""},
         }
+
+    def today(self):
+        """The Today panel (worked out at most every 15 s: it reads the store, the audit and project folders)."""
+        if time.time() - self.today_at > 15:
+            try:
+                self.today_cache = today.snapshot()
+            except Exception as e:  # e.g. the store locked a moment: the last one stays
+                print(f"today: {e!r}", flush=True)
+            self.today_at = time.time()
+        return self.today_cache
 
     def count(self):
         try:
@@ -1104,7 +1117,8 @@ class Api:
         return {"speak": p["speak"], "wake": p["wake"], "voice": voice.VOICE, "voices": VOICES, "tab": self._l.widget_on,
                 "hotkey": HOTKEY, "model": settings.MODEL, "telegram": linked, "telegram_name": name,
                 "online": settings.ONLINE, "mic_error": self._l.mic_error, "mode": modes.CHOSEN, "mode_now": modes.CURRENT,
-                "memory": settings.MEMORY, "memories": memory.listing(), "legacy": memory.import_preview()}
+                "memory": settings.MEMORY, "memories": memory.listing(), "legacy": memory.import_preview(),
+                "suggest": today.SUGGEST, "briefing": today.briefing_time()}
 
     def set(self, name, value):
         """Changes one setting from the Settings page; returns them all again."""
@@ -1124,6 +1138,12 @@ class Api:
             p["online"] = settings.ONLINE = bool(value)
         elif name == "memory":
             p["memory"] = settings.MEMORY = bool(value)
+        elif name == "suggest":
+            p["suggest"] = today.SUGGEST = bool(value)
+            self._l.today_at = 0
+        elif name == "briefing" and (value == "" or re.fullmatch(r"\d{2}:\d{2}", str(value))):
+            today.schedule(value)  # (kept in tasks.db, not prefs: the scheduler is what shows it)
+            events.publish("reminder_set")
         elif name == "mode":
             self._l.choose_mode(value)
         else:
@@ -1150,6 +1170,12 @@ class Api:
     def forget(self, mid):
         memory.delete(int(mid))
         return self.settings()
+
+    def remove_project(self, name):
+        """The × on a project in the Today panel: its record only (the user's own click: no card)."""
+        today.remove_project(name)
+        self._l.today_at = 0
+        return self._l.today()
 
     def correct(self, mid, text):
         """An edit is a correction: the old text is kept, marked as replaced."""

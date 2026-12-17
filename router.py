@@ -14,6 +14,7 @@ from pathlib import Path
 
 import execution
 import tools_local
+import today
 import workflows
 
 APPS_SECONDS = 600  # the Start menu's app list is read again after this long
@@ -140,6 +141,14 @@ def route(question, history=()):
         if at and len(text) >= 2:
             return "remind_me", {"at": at, "text": text[0].upper() + text[1:]}, f"I'll remind you at {at[11:]}."
 
+    if re.fullmatch(r"((give me |show me )?(my |the |a )?(daily|morning) briefing|brief me on (my |the )?day|what'?s on (for )?today)", q):
+        return "today", {"do": "briefing"}, None
+    m = re.fullmatch(r"(?i)(add|track|save) (a |the )?project (called |named )?(.+?) (at|in) ([a-z]:\\[^?!*\"<>|]*?)[.!]*", question.strip())
+    if m:
+        return "today", {"do": "add", "name": m[4], "path": m[6]}, None
+    m = re.fullmatch(r"(?i)(remove|stop tracking) (the |my )?project (.+?)[.!]*", question.strip())
+    if m:
+        return "today", {"do": "remove", "name": m[3]}, None
     if re.fullmatch(r"(plan my day|make (me )?a (daily )?plan( for (today|my day))?|what should i (do|work on) today)", q):
         return "workflow", {"template": "daily_plan"}, None
     m = re.fullmatch(r"(?i)(organi[sz]e|tidy( up)?|clean up|sort( out)?) (my |the )?(downloads( folder)?|([a-z]:\\[^?!*\"<>|]*?))[.!]*",
@@ -148,8 +157,8 @@ def route(question, history=()):
         return "workflow", {"template": "organize", "target": m[7] or str(folder("downloads"))}, None
     m = re.fullmatch(r"(?i)(brief me on|(write|make|draft) (me )?a briefing (on|for|about)) (the |my )?(.+?)( project| folder)?[.!]*",
                      question.strip())
-    if m and len(m[6]) >= 2 and (os.path.isdir(m[6]) or indexed_folder(m[6])):
-        return "workflow", {"template": "briefing", "target": m[6]}, None  # (only for a real folder: "brief me on the news" goes to the model)
+    if m and len(m[6]) >= 2 and (os.path.isdir(m[6]) or today.project_path(m[6]) or indexed_folder(m[6])):
+        return "workflow", {"template": "briefing", "target": today.project_path(m[6]) or m[6]}, None  # (only for a real folder: "brief me on the news" goes to the model)
     if re.fullmatch(r"(resume|continue|carry on with) (the |my )?(last )?workflow", q):
         return "workflow", {"template": "resume"}, None
     if re.fullmatch(r"(show |what'?s |what is )?(the |my )?(last )?workflow('?s)?( status)?", q):
@@ -199,6 +208,9 @@ REPLIES = {  # what to say when it didn't go through, in place of the tool's not
 def run(hit, on_tool=lambda n, a: None, on_result=lambda n, out: None, say=lambda s: None, stop=None):
     """Does a route() hit through execution.run_tool. Returns what to tell the user."""
     name, args, said = hit
+    if name == "today":  # the user's own words: a briefing, or a project record (no Allow needed, nothing on disk changes)
+        return {"briefing": lambda: today.briefing(), "add": lambda: today.add_project(args["name"], args["path"]),
+                "remove": lambda: today.remove_project(args["name"])}[args["do"]]()
     if name == "workflow":  # each of its steps goes through execution.run_tool
         wid = workflows.latest(unfinished=args["template"] == "resume")
         if args["template"] == "status":

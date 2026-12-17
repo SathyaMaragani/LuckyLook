@@ -1,7 +1,8 @@
 """To-dos and scheduled reminders, kept in memory/tasks.db (the private folder memory.py makes).
 
-Tasks are things to track (open, done, cancelled). Jobs are scheduled: for now only "notify" (a Windows notification
-with the text). No job ever runs a tool, sends, deletes or runs a command: tick() refuses any other kind.
+Tasks are things to track (open, done, cancelled). Jobs are scheduled, of two kinds: "notify" (a Windows notification
+with the text) and "briefing" (a notification of today's briefing, worked out when due by today.py: read-only, no
+model). No job ever runs a tool, sends, deletes or runs a command: tick() refuses any other kind.
 
 Times: a job keeps the local wall-clock time it's for ("2026-12-18 09:00") and the UTC moment that is now. Windows'
 own clock rules turn one into the other (to_utc); after a clock or time-zone change (resync), the UTC moment is worked
@@ -32,7 +33,7 @@ import permissions
 import settings
 
 STATUSES = ("pending", "due", "running", "waiting_approval", "succeeded", "failed", "cancelled", "skipped", "uncertain")
-KINDS = {"notify"}  # the only jobs the scheduler runs
+KINDS = {"notify", "briefing"}  # the only jobs the scheduler runs: a notification, of fixed text or of today's briefing
 REPEATS = ("", "daily", "weekdays", "weekly", "monthly")
 GRACE = 120  # seconds late that still count as on time (a PC waking from sleep)
 LEASE = 60  # seconds a claimed job may take before it counts as interrupted
@@ -56,6 +57,7 @@ MIGRATIONS = [
         args text not null, needs text not null default '[]', status text not null check (status in ('pending', 'running',
         'succeeded', 'failed', 'denied', 'skipped', 'cancelled', 'uncertain')), attempts integer not null default 0,
         result text, evidence text, started real, finished real, primary key (workflow_id, seq))"""],  # workflows.py
+    ["create table projects(id integer primary key, name text not null, path text not null, created text not null)"],  # today.py
 ]
 
 
@@ -195,8 +197,11 @@ def tick(now, notify):
             if late and missed == "skip":
                 finish(con, jid, "skipped", nxt, note=f"missed {local_at}")
                 continue
-            words = text + (f" (was due {local_at}" + (f"; {passed} missed" if passed > 1 else "") + ")" if late else "")
             try:
+                if kind == "briefing":  # worked out now, from this PC only (read-only, no model)
+                    import today
+                    text = today.summary_line()
+                words = text + (f" (was due {local_at}" + (f"; {passed} missed" if passed > 1 else "") + ")" if late else "")
                 notify(words)
             except Exception as e:  # e.g. the tray icon is gone: try again next time, a few times
                 finish(con, jid, "pending" if attempts < TRIES else "failed", None, note=f"couldn't show it: {e}")

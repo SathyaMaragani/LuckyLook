@@ -43,6 +43,13 @@
           <div class="opt"><span><b>Export</b><small>A copy in Downloads (synced too, if OneDrive backs up Downloads), also how to take them back to v1.8 (paste into memory.md).</small></span><button class="btn" id="mem-export">Export</button></div>
         </section>
         <section class="card">
+          <h4><i class="ic ic-bell"></i>Today</h4>
+          <div class="opt"><span><b>Daily briefing</b><small>A notification each day with what's due, from your list, reminders and projects on this PC. Say “daily briefing” any time for the full one.</small></span><select id="briefing-pick">
+            <option value="">Off</option><option>07:00</option><option>08:00</option><option>09:00</option><option>10:00</option><option>12:00</option><option>18:00</option>
+          </select></div>
+          <label class="opt"><span><b>Suggestions</b><small>Hints in the Today panel and the briefing, like an overdue to-do or a workflow to resume.</small></span><input type="checkbox" class="switch" data-set="suggest"></label>
+        </section>
+        <section class="card">
           <h4><i class="ic ic-globe"></i>Internet</h4>
           <label class="opt"><span><b>Answers from the internet</b><small>Weather, web searches, reading web pages, and searching websites. Off: LuckyLook looks nothing up online, so your words stay on this PC (Telegram, if connected, still works, and it can still open a website you name).</small></span><input type="checkbox" class="switch" data-set="online"></label>
         </section>
@@ -97,6 +104,10 @@
       </div>
       <div class="sub" id="i-status" style="margin-top:10px"></div>
       <button class="btn" id="reindex"><i class="ic ic-refresh"></i>Reindex now</button>
+    </section>
+    <section class="card">
+      <h4><i class="ic ic-bell"></i>Today</h4>
+      <div id="today" class="sub">Nothing yet. Try “add buy stamps to my list”, or “add project Notes at D:\\Notes”.</div>
     </section>
     <section class="card">
       <h4><i class="ic ic-bell"></i>Reminders</h4>
@@ -210,6 +221,7 @@ function fill(s) {
   $("#hotkey-now").textContent = "Opens the popup from anywhere: " + s.hotkey;
   $("#model-now").textContent = s.model + " · after changing settings by hand, restart";
   $("#mode-pick").value = s.mode;
+  $("#briefing-pick").value = s.briefing || "";
   $("#mode-help").textContent = (MODE_HELP[s.mode] || "") + (s.mode === "auto" ? " Now: " + s.mode_now[0].toUpperCase() + s.mode_now.slice(1) + "." : "");
   const list = $("#mem-list");
   list.innerHTML = "";
@@ -242,6 +254,7 @@ $("#open-settings").onclick = () => showSettings(true);
 document.querySelectorAll("[data-set]").forEach((box) => (box.onchange = () => api().set(box.dataset.set, box.checked).then(fill)));
 $("#voice-pick").onchange = (e) => api().set("voice", e.target.value).then(fill);
 $("#mode-pick").onchange = (e) => api().set("mode", e.target.value).then(fill);
+$("#briefing-pick").onchange = (e) => api().set("briefing", e.target.value).then(fill);
 document.querySelectorAll("[data-do]").forEach((b) => (b.onclick = () => {
   api().do(b.dataset.do);
   if (b.dataset.do === "telegram") LL.toast("A window opened: follow its steps, then come back here.");
@@ -293,6 +306,7 @@ function glance(s) {
   $("#i-pics").textContent = LL.count(i.pictures);
   $("#i-desc").textContent = LL.count(i.described);
   $("#i-status").textContent = i.status || `Last full pass ${LL.ago(i.last)} · next ${LL.until(i.next)}`;
+  today(s.today);
   const r = $("#rems");
   if (s.reminders.length) {
     r.innerHTML = "";
@@ -304,6 +318,34 @@ function glance(s) {
     }
   }
   $("#foot").textContent = `${m.name} · runs on this PC · nothing leaves it`;
+}
+
+function today(t) {
+  if (!t || !t.updated) return;
+  const box = $("#today");
+  const rows = [];
+  const line = (text, cls) => rows.push(el("div", cls || "rem", text));
+  const k = t.tasks;
+  if (k.open) line(`To-dos: ${k.late.length} overdue · ${k.due.length} due today · ${k.open} open`, "row");
+  for (const x of k.top) line(`${x.title}${x.due ? ` (${x.due})` : ""}`);
+  for (const j of t.reminders_today) line(`${j.at.slice(11)} ${j.text}`);
+  for (const w of t.workflows) line(`w${w.id} ${w.goal} — ${w.status}`);
+  for (const p of t.projects) {
+    const r = el("div", "rem");
+    const when = p.changed ? new Date(p.changed * 1000).toLocaleString([], { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : "?";
+    r.append(el("span", "", `${p.name} · ${p.open} open · changed ${when}${p.missing ? " · folder missing" : ""}`));
+    const x = r.appendChild(el("button", "x", "×"));
+    x.title = `Stop tracking ${p.name} (its folder stays)`;
+    x.onclick = () => api().remove_project(p.name).then(today);
+    rows.push(r);
+  }
+  if (t.activity.length) line("Lately:", "row");
+  for (const a of t.activity.slice(0, 3)) line(`${a.at.slice(11, 16)} ${a.what || a.tool.replace(/_/g, " ")} — ${a.status}`);
+  for (const s of t.suggestions) line(s, "sub");
+  if (!rows.length) return;
+  box.innerHTML = "";
+  box.classList.remove("sub");
+  box.append(...rows, el("div", "sub", `From your list, reminders, workflows, projects and audit.jsonl · ${t.updated.slice(11, 16)}`));
 }
 
 window.addEventListener("pywebviewready", () => { fresh(); LL.poll(glance); });
