@@ -62,6 +62,7 @@ import webview  # noqa: E402
 import agent  # noqa: E402
 import events  # noqa: E402
 import memory  # noqa: E402
+import tasks  # noqa: E402
 import modes  # noqa: E402
 import pc_events  # noqa: E402
 import permissions  # noqa: E402
@@ -243,7 +244,8 @@ STEPS = {  # what each tool is doing, in plain words, and which argument to show
     "look_at_screen": ("Looking at your screen", ""), "clipboard": ("Reading the clipboard", ""),
     "browser_history": ("Searching your browsing history", "search"), "remember": ("Remembering", "fact"),
     "forget_memory": ("Forgetting", "id"),
-    "remind_me": ("Setting a reminder", "text"), "open_item": ("Opening", "path"), "open_app": ("Starting", "name"),
+    "remind_me": ("Setting a reminder", "text"), "add_task": ("Adding a task", "title"),
+    "list_tasks": ("Checking your tasks", ""), "change_task": ("Updating", "item"), "open_item": ("Opening", "path"), "open_app": ("Starting", "name"),
     "open_website": ("Opening in Edge", "search"), "close_app": ("Closing", "name"), "move_item": ("Moving", "path"),
     "create_folder": ("Creating a folder", "path"), "write_file": ("Writing", "path"), "edit_file": ("Editing", "path"),
     "run_command": ("Running a command", "command"), "send_message": ("Messaging", "to"), "call": ("Calling", "to"),
@@ -373,10 +375,10 @@ class closing_ro:
 
 def reminders():
     try:
-        items = json.loads(settings.REMINDERS.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        return tasks.jobs(limit=5)  # coming ones, and any that failed or may not have shown
+    except Exception as e:  # e.g. the store is locked a moment: the panel just shows none
+        print(f"reminders: {e!r}", flush=True)
         return []
-    return sorted(items, key=lambda r: r["at"])[:5]
 
 
 def drives():
@@ -659,19 +661,26 @@ class Lucky:
         """Reminders (remind_me) pop up as notifications when due. Sleeps until the next one, woken early when one is
         set, the PC wakes up or the clock changes (a wait doesn't count time the PC spent asleep)."""
         wake = threading.Event()
+        clock = [False]
         for kind in ("reminder_set", "resume", "time_change"):
             events.subscribe(kind, lambda k, d: wake.set())
+        events.subscribe("time_change", lambda k, d: clock.__setitem__(0, True))
+        try:
+            tasks.import_json()  # v1.8's reminders.json, once
+        except Exception as e:
+            print(f"reminders: importing reminders.json: {e!r}", flush=True)
         while self.tray:  # (the self-check ends its loop by taking the tray away)
             wake.clear()  # (before looking: a reminder set from here on wakes the wait below)
             wait = REMIND_CHECK
             try:
-                for text in memory.due_reminders():
-                    self.tray.notify("LuckyLook reminder", text)
-                    events.publish("reminder_due", text=text)
-                due = memory.next_due()
+                if clock[0]:  # the clock or time zone changed: 9:00 stays 9:00 on the wall
+                    clock[0] = False
+                    tasks.resync()
+                tasks.tick(time.time(), lambda text: self.tray.notify("LuckyLook reminder", text))
+                due = tasks.next_due()
                 if due:
-                    wait = (due - datetime.datetime.now()).total_seconds() + 0.5
-            except Exception as e:  # e.g. reminders.json edited by hand and broken: try again later
+                    wait = due - time.time() + 0.5
+            except Exception as e:  # e.g. the store locked a moment: try again later
                 print(f"reminders: {e!r}", flush=True)
             # ponytail: also every REMIND_CHECK s, for PCs that sleep without Windows saying so (Modern Standby)
             wake.wait(min(max(wait, 0.5), REMIND_CHECK))
@@ -1394,7 +1403,8 @@ class Tray:
     def notify(self, title, text):
         """A Windows notification from the tray icon."""
         self.nid.flags, self.nid.info, self.nid.info_title, self.nid.info_flags = 0x17, text[:255], title[:63], 0x4
-        ctypes.windll.shell32.Shell_NotifyIconW(1, ctypes.byref(self.nid))  # NIM_MODIFY, NIF_INFO: the user's icon
+        if not ctypes.windll.shell32.Shell_NotifyIconW(1, ctypes.byref(self.nid)):  # NIM_MODIFY, NIF_INFO: the user's icon
+            raise OSError("Windows didn't take the notification")  # (a reminder then counts as not shown, and is retried)
         self.nid.flags = 0x7  # so re-adding the icon later doesn't show it again
 
     def on_message(self, hwnd, msg, wparam, lparam):

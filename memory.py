@@ -1,4 +1,4 @@
-"""Personal memory: what the user asked LuckyLook to remember (memory/memory.db) and reminders (reminders.json).
+"""Personal memory: what the user asked LuckyLook to remember (memory/memory.db). (Reminders: tasks.py.)
 
 The memory store is SQLite in its own folder, readable by this Windows account only (and SYSTEM). It is plain text at
 rest: BitLocker is what protects it from someone with the disk. Every row is something the user said to remember
@@ -25,43 +25,6 @@ import events
 import indexer
 import permissions
 import settings
-
-
-REMIND_LOCK = threading.Lock()  # the popup takes due reminders out while the agent may be adding one
-
-
-def remind_me(at: str, text: str):
-    """Remind the user later with a Windows notification. at: "YYYY-MM-DD HH:MM", worked out from the time now
-    ("in 20 minutes", "at 5 pm", "tomorrow morning" = 09:00). text: what to remind them of."""
-    t = datetime.datetime.strptime(at.strip(), "%Y-%m-%d %H:%M")
-    if t <= datetime.datetime.now():
-        return f"{at} has already passed; work out the time again from now"
-    with REMIND_LOCK:
-        items = json.loads(settings.REMINDERS.read_text(encoding="utf-8")) if settings.REMINDERS.exists() else []
-        settings.REMINDERS.write_text(json.dumps(items + [{"at": f"{t:%Y-%m-%d %H:%M}", "text": text}], ensure_ascii=False),
-                             encoding="utf-8")
-    events.publish("reminder_set", text=text)
-    return f"set for {t:%A %Y-%m-%d %H:%M}. A notification will pop up then, as long as LuckyLook is running."
-
-
-def due_reminders(now=None):
-    """Takes the reminders that are due out of reminders.json: [text]. LuckyLook shows them as notifications."""
-    now = f"{now or datetime.datetime.now():%Y-%m-%d %H:%M}"
-    with REMIND_LOCK:
-        if not settings.REMINDERS.exists():
-            return []
-        items = json.loads(settings.REMINDERS.read_text(encoding="utf-8"))
-        due = [r for r in items if r["at"] <= now]
-        if due:
-            settings.REMINDERS.write_text(json.dumps([r for r in items if r["at"] > now], ensure_ascii=False), encoding="utf-8")
-    return [r["text"] + ("" if r["at"] == now else f" (was due {r['at']})") for r in due]
-
-
-def next_due():
-    """When the next reminder is due (a datetime), or None."""
-    with REMIND_LOCK:
-        items = json.loads(settings.REMINDERS.read_text(encoding="utf-8")) if settings.REMINDERS.exists() else []
-    return min((datetime.datetime.strptime(r["at"], "%Y-%m-%d %H:%M") for r in items), default=None)
 
 
 KINDS = ("fact", "preference", "profile", "project")
@@ -127,16 +90,20 @@ def migrate(con, steps=None):
             raise
 
 
-def connect():
-    folder = settings.MEMORY_DB.parent
-    if not settings.MEMORY_DB.exists():  # (also if restricting failed last time: until the store exists, try again)
-        folder.mkdir(parents=True, exist_ok=True)
-        restrict(folder)
-    con = sqlite3.connect(settings.MEMORY_DB, isolation_level=None, timeout=10)
+def open_db(path, steps):
+    """A private store in the memory folder (memory.db, tasks.db): WAL, secure_delete, schema brought up to date."""
+    if not path.exists():  # (also if restricting failed last time: until the store exists, try again)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        restrict(path.parent)
+    con = sqlite3.connect(path, isolation_level=None, timeout=10)
     con.execute("pragma journal_mode = wal")
     con.execute("pragma secure_delete = on")
-    migrate(con)
+    migrate(con, steps)
     return con
+
+
+def connect():
+    return open_db(settings.MEMORY_DB, MIGRATIONS)
 
 
 def one_line(text):

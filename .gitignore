@@ -12,7 +12,7 @@ Interlocking*.png
 .venv/
 __pycache__/
 chat.json
-reminders.json
+reminders.json*
 chats/
 prefs.json
 voice-models/

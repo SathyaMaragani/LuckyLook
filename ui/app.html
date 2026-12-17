@@ -299,7 +299,8 @@ function glance(s) {
     r.classList.remove("sub");
     for (const x of s.reminders) {
       const row = r.appendChild(el("div", "rem"));
-      row.append(el("time", "", x.at.slice(5).replace("-", "/")), el("span", "", x.text));
+      row.append(el("time", "", x.at.slice(5).replace("-", "/")), el("span", "", x.text + (x.repeat ? ` (${x.repeat})` : "") +
+        (x.status === "uncertain" || x.status === "failed" ? ` — ${x.note}` : "")));
     }
   }
   $("#foot").textContent = `${m.name} · runs on this PC · nothing leaves it`;

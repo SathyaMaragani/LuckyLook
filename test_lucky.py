@@ -1,4 +1,5 @@
 """Self-check: python test_lucky.py"""
+import calendar
 import collections
 import contextlib
 import datetime
@@ -37,6 +38,7 @@ import events as bus  # noqa: E402  (the self-check has its own `events`)
 import pc_events  # noqa: E402
 import modes  # noqa: E402
 import tool_select  # noqa: E402
+import tasks  # noqa: E402
 import settings  # noqa: E402
 import tools_actions  # noqa: E402
 import tools_chat  # noqa: E402
@@ -52,6 +54,8 @@ OURS = {m.__name__: set(vars(m)) for m in list(sys.modules.values())
 
 settings.AUDIT = Path(tempfile.mkdtemp()) / "audit.jsonl"  # the self-check's actions never land in the real record
 settings.MEMORY_DB = Path(tempfile.mkdtemp()) / "memory" / "memory.db"  # nor its memories in the real store
+settings.TASKS_DB = settings.MEMORY_DB.with_name("tasks.db")  # nor tasks and reminders
+settings.REMINDERS = settings.MEMORY_DB.parent.parent / "reminders.json"
 
 with tempfile.TemporaryDirectory() as tmp:
     tmp = Path(tmp)
@@ -340,13 +344,14 @@ with tempfile.TemporaryDirectory() as tmp:
     assert tools_web.open_website("youtube.com").startswith("refused") and len(opened) == 7
     settings.EDGE_PROFILE, indexer.private, os.startfile = "Default", real_private, real_start
     # remind_me: times in the past refused; due ones come out once, late ones say so
-    settings.REMINDERS = tmp / "reminders.json"
-    assert "already passed" in memory.remind_me("2020-01-01 09:00", "x")
-    soon = datetime.datetime.now() + datetime.timedelta(minutes=5)
-    assert memory.remind_me(f"{soon:%Y-%m-%d %H:%M}", "call the bank").startswith("set for")
-    assert memory.due_reminders() == [] and memory.due_reminders(soon) == ["call the bank"] and memory.due_reminders(soon) == []
-    memory.remind_me(f"{soon:%Y-%m-%d %H:%M}", "stretch")
-    assert memory.due_reminders(soon + datetime.timedelta(hours=1)) == [f"stretch (was due {soon:%Y-%m-%d %H:%M})"]
+    assert "already passed" in tasks.remind_me("2020-01-01 09:00", "x")
+    soon = (datetime.datetime.now() + datetime.timedelta(minutes=5)).replace(second=0, microsecond=0)
+    assert tasks.remind_me(f"{soon:%Y-%m-%d %H:%M}", "call the bank").startswith("set for")
+    shown_now = []
+    assert tasks.tick(time.time(), shown_now.append) == [] and tasks.tick(soon.timestamp(), shown_now.append) == ["call the bank"]
+    assert tasks.tick(soon.timestamp(), shown_now.append) == [] and shown_now == ["call the bank"]  # once
+    tasks.remind_me(f"{soon:%Y-%m-%d %H:%M}", "stretch")
+    assert tasks.tick(soon.timestamp() + 3600, shown_now.append) == [f"stretch (was due {soon:%Y-%m-%d %H:%M})"]
     assert "Shutdowns and blue screens:" in tools_local.system_info("crashes") and tools_local.system_info("startup") is not None
 
 json.dumps(registry.SCHEMAS)
@@ -798,7 +803,7 @@ settings.ONLINE = True
 assert set(permissions.RISK) == set(registry.FUNCS) and lucky.ACTIONS == {
     "open_item", "open_app", "open_website", "close_app", "move_item", "create_folder", "write_file", "edit_file",
     "run_command", "recycle_item", "send_message", "call", "telegram_download", "pc_controls", "remind_me", "remember",
-    "forget_memory"}
+    "forget_memory", "add_task", "change_task"}
 assert lucky.record(["a: ok"], ["b (denied)"]) == "\n\n⟨done: a: ok; not done: b (denied)⟩"
 assert lucky.record([], ["b (denied)"]) == "\n\n⟨nothing was done this turn: b (denied)⟩"
 assert lucky.RECORD.search("x" + lucky.record([], ["b (denied)"])) and lucky.RECORD.search("x" + lucky.record(["a"], ["b"]))
@@ -1018,6 +1023,161 @@ with contextlib.suppress(PermissionError):
     api.correct(new, "my password is Fake-1"); raise AssertionError("an edit saved a password")
 lucky.save_prefs, lucky.tg.connected = real_save, real_tg
 
+# ---- v1.9: tasks and scheduled reminders: durable, never doubled, never an action, no model involved ----
+F = "%Y-%m-%d %H:%M"
+T0 = datetime.datetime(2027, 1, 4, 9, 0)  # a Monday
+real_urlopen, urllib.request.urlopen = urllib.request.urlopen, lambda *a, **k: (_ for _ in ()).throw(AssertionError("the scheduler asked the model"))
+seen = []
+show = seen.append
+# survives a restart: a new process sees the waiting reminder
+jid = tasks.add_job("water the plants", f"{T0:{F}}")
+out = subprocess.run([sys.executable, "-c", "import sys, pathlib, settings; settings.TASKS_DB = pathlib.Path(sys.argv[1]);"
+                      "import tasks; print([j['text'] for j in tasks.jobs()])", str(settings.TASKS_DB)],
+                     capture_output=True, text=True, cwd=str(Path(__file__).parent))
+assert "water the plants" in out.stdout, (out.stdout, out.stderr[-400:])
+# the same reminder twice (the model asked again): one job, one notification
+assert tasks.add_job("water the plants", f"{T0:{F}}") == jid
+assert tasks.tick(T0.timestamp(), show) == ["water the plants"] and tasks.tick(T0.timestamp() + 5, show) == []
+# missed while LuckyLook wasn't running: shown once, saying when (notify), or recorded as skipped (skip)
+tasks.add_job("missed one", f"{T0:{F}}")
+tasks.add_job("skipped one", f"{T0:{F}}", missed="skip")
+assert tasks.tick(T0.timestamp() + 7200, show) == [f"missed one (was due {T0:{F}})"]
+with closing(tasks.connect()) as con:
+    assert con.execute("select status from jobs where payload = 'skipped one'").fetchone()[0] == "skipped"
+# repeating: once per time, never doubled; a gap of days shows once, then carries on from the next future time
+rid = tasks.add_job("stand-up", f"{T0:{F}}", repeat="daily")
+assert tasks.tick(T0.timestamp(), show) == ["stand-up"] and tasks.tick(T0.timestamp(), show) == []
+gap = (T0 + datetime.timedelta(days=3, hours=1)).timestamp()
+assert tasks.tick(gap, show) == [f"stand-up (was due {T0 + datetime.timedelta(days=1):{F}}; 3 missed)"]
+assert tasks.tick(gap, show) == [] and next(j for j in tasks.jobs() if j["id"] == rid)["at"] == f"{T0 + datetime.timedelta(days=4):{F}}"
+wk = tasks.add_job("weekday thing", "2027-01-08 09:00", repeat="weekdays")  # a Friday: next is Monday
+tasks.tick(datetime.datetime(2027, 1, 8, 9, 0).timestamp(), show)
+assert next(j for j in tasks.jobs() if j["id"] == wk)["at"] == "2027-01-11 09:00"
+assert [f"{d:%m-%d}" for d in [tasks.next_local(datetime.datetime(2027, 1, 31, 9), "monthly", 31)]] == ["02-28"]
+mo = tasks.add_job("rent", "2027-01-31 09:00", repeat="monthly")
+for at in ["2027-01-31 09:00", "2027-02-28 09:00", "2027-03-31 09:00"]:
+    assert "rent" in tasks.tick(datetime.datetime.strptime(at, F).timestamp(), show), at
+assert next(j for j in tasks.jobs() if j["id"] == mo)["at"] == "2027-04-30 09:00"  # the 31st, or the month's last day
+# cancelling: the model's request asks first; cancelled never fires
+cid = tasks.add_job("dentist", f"{T0 + datetime.timedelta(days=10):{F}}")
+real_confirm = permissions.CONFIRM
+permissions.CONFIRM = lambda text: False
+assert execution.run_tool("change_task", {"item": f"r{cid}", "action": "cancel"}).status == "denied"
+permissions.CONFIRM = lambda text: True
+assert execution.run_tool("change_task", {"item": f"r{cid}", "action": "cancel"}).status == "ok"
+assert tasks.tick((T0 + datetime.timedelta(days=11)).timestamp(), show) == [] or "dentist" not in seen[-1]
+assert "dentist" not in " ".join(seen)
+assert tasks.add_job("dentist", f"{T0 + datetime.timedelta(days=10):{F}}") == cid  # asked again after cancelling: back
+assert any(x.startswith("dentist") for x in tasks.tick((T0 + datetime.timedelta(days=11)).timestamp(), show))
+d1 = tasks.add_job("take meds", f"{T0 + datetime.timedelta(days=50):{F}}", repeat="daily")
+assert tasks.add_job("take meds", f"{T0 + datetime.timedelta(days=51):{F}}", repeat="daily") == d1  # asked again next day: same
+n = len(seen)
+for day in (50, 51):
+    tasks.tick((T0 + datetime.timedelta(days=day)).timestamp(), show)
+assert sum(x.startswith("take meds") for x in seen[n:]) == 2  # once a day, not twice
+cards = []
+permissions.CONFIRM = lambda text: cards.append(text) or True
+assert execution.run_tool("change_task", {"item": f"r{d1}", "action": "edit", "title": "take vitamins"}).status == "ok"
+assert "take meds" in cards[-1] and "take vitamins" in cards[-1]  # the card shows old and new
+assert execution.run_tool("change_task", {"item": f"r{d1}", "action": "edit", "title": "my PIN is 1234"}).startswith("refused")
+assert tasks.remind_me(f"{datetime.datetime.now() + datetime.timedelta(days=1):%Y-%m-%d %H:%M}", "my bank PIN is 4321").startswith("refused")
+permissions.CONFIRM = lambda text: True
+# snooze: a one-off moves; edit changes the text
+sid = tasks.add_job("call back", f"{datetime.datetime.now() + datetime.timedelta(hours=5):{F}}")
+assert execution.run_tool("change_task", {"item": f"r{sid}", "action": "snooze", "minutes": 30}).startswith("snoozed to")
+assert sum(j["text"] == "call back" for j in tasks.jobs()) == 1
+permissions.CONFIRM = real_confirm
+# interrupted while showing: not shown again, listed as uncertain
+uid = tasks.add_job("maybe shown", f"{T0 + datetime.timedelta(days=20):{F}}")
+with closing(tasks.connect()) as con:
+    con.execute("update jobs set status = 'running', lease_until = ? where id = ?", (T0.timestamp(), uid))
+before = len(seen)
+tasks.tick((T0 + datetime.timedelta(days=21)).timestamp(), show)
+assert not any("maybe shown" in x for x in seen[before:]) and "uncertain" in tasks.list_tasks() and "may not" in tasks.list_tasks()
+# a notification Windows didn't take: tried again, then failed (and listed)
+fid = tasks.add_job("no tray", f"{T0 + datetime.timedelta(days=30):{F}}")
+def broken_notify(text):
+    if text.startswith("no tray"): raise OSError("no tray icon")
+    seen.append(text)
+for i in range(4):
+    tasks.tick((T0 + datetime.timedelta(days=30, minutes=i)).timestamp(), broken_notify)
+assert next(j for j in tasks.jobs() if j["id"] == fid)["status"] == "failed"
+# never anything but a notification: a planted job of another kind is failed, not run
+with closing(tasks.connect()) as con:
+    con.execute("insert into jobs(kind, payload, local_at, due_utc, created, updated) values "
+                "('run_command', 'format c:', '2027-01-01 00:00', 0, '', '')")
+ran = []
+tasks.tick(T0.timestamp() + 99 * 86400, lambda text: ran.append(text))
+assert not any("format" in x for x in ran) and any(j["status"] == "failed" and "isn't allowed" in (j["note"] or "") for j in tasks.jobs())
+with contextlib.suppress(ValueError):
+    tasks.add_job("x", f"{T0:{F}}", kind="send_message"); raise AssertionError("made a job that acts")
+# clocks: daylight saving, time zones and the clock going back (a made-up zone: +1 h from 2027-03-28 02:00 local)
+real_to_utc = tasks.to_utc
+def zone(local):
+    base = calendar.timegm(local.timetuple())
+    return base - 3600 if local >= datetime.datetime(2027, 3, 28, 3) else base  # 02:00-03:00 doesn't exist
+tasks.to_utc = zone
+did = tasks.add_job("night job", "2027-03-27 02:30", repeat="daily")
+tasks.resync()  # (made under the real clock: line it up with the made-up zone)
+got = []
+for day in range(27, 31):
+    for minute in range(0, 24 * 60, 30):  # every half hour of each day, by the made-up zone's own clock
+        tasks.tick(calendar.timegm(datetime.datetime(2027, 3, day).timetuple()) + minute * 60, lambda t: got.append(t) if "night job" in t else None)
+assert len(got) == 4, got  # once a day, including the day 02:30 didn't exist (it fired when 03:30 came)
+def zone_back(local):  # clocks go back: 02:00-03:00 on 2027-10-31 happens twice (the first counts)
+    base = calendar.timegm(local.timetuple())
+    return base - 3600 if local < datetime.datetime(2027, 10, 31, 3) else base
+tasks.to_utc = zone_back
+bid = tasks.add_job("fall back job", "2027-10-30 02:30", repeat="daily")
+back = []
+for half in range(0, 3 * 48):  # every half hour by the real (UTC) clock, from 2027-10-29 23:00 for three days
+    tasks.tick(calendar.timegm(datetime.datetime(2027, 10, 29, 23).timetuple()) + half * 1800,
+               lambda t: back.append(t) if "fall back job" in t else None)
+assert len(back) == 3, back  # once a day, though 02:30 came twice on the 31st
+tasks.to_utc = zone
+tasks.to_utc = lambda local: zone(local) - 3600  # the user travels: an hour east
+lid = tasks.add_job("lunch", "2027-04-02 12:00")
+tasks.to_utc = zone
+with closing(tasks.connect()) as con:
+    u1 = con.execute("select due_utc from jobs where id = ?", (lid,)).fetchone()[0]
+tasks.resync()  # (on Windows' time_change event)
+with closing(tasks.connect()) as con:
+    assert con.execute("select due_utc from jobs where id = ?", (lid,)).fetchone()[0] - u1 == 3600  # still 12:00 on the wall
+tasks.to_utc = real_to_utc
+tasks.resync()
+oid = tasks.add_job("once only", f"{T0 + datetime.timedelta(days=40):{F}}")
+at = (T0 + datetime.timedelta(days=40)).timestamp()
+n = len(seen)
+tasks.tick(at, show); tasks.tick(at - 3600, show); tasks.tick(at, show)  # the clock set back an hour, then on again
+assert sum("once only" in x for x in seen[n:]) == 1
+urllib.request.urlopen = real_urlopen
+# to-dos
+assert tasks.add_task("buy stamps", due="2027-01-05").startswith("added (task t")
+assert tasks.add_task("my bank PIN is 0000").startswith("refused")
+assert "buy stamps" in tasks.list_tasks()
+tid = tasks.open_tasks()[0]["id"]
+permissions.CONFIRM = lambda text: True
+assert execution.run_tool("change_task", {"item": f"t{tid}", "action": "done"}).status == "ok" and not tasks.open_tasks()
+permissions.CONFIRM = real_confirm
+assert execution.run_tool("change_task", {"item": "x9", "action": "done"}).status == "error"
+# v1.8's reminders.json: imported once, then renamed; a failure between the two doesn't double anything
+with closing(tasks.connect()) as con:
+    con.execute("delete from meta")
+settings.REMINDERS.write_text(json.dumps([{"at": "2027-06-01 10:00", "text": "from v1.8"}, {"at": "2027-06-02 10:00", "text": "and this"}]), encoding="utf-8")
+real_replace = os.replace
+os.replace = lambda a, b: (_ for _ in ()).throw(OSError("locked"))
+with contextlib.suppress(OSError):
+    tasks.import_json()
+os.replace = real_replace
+tasks.import_json(); tasks.import_json()
+assert sum(j["text"] in ("from v1.8", "and this") for j in tasks.jobs()) == 2 and not settings.REMINDERS.exists()
+assert settings.REMINDERS.with_name("reminders.json.imported").exists()
+assert subprocess.run(["git", "check-ignore", "-q", "reminders.json.imported"], cwd=str(Path(__file__).parent)).returncode == 0
+back = tasks.export_json(Path(tempfile.mkdtemp()) / "reminders.json")  # back to v1.8's format
+assert {"at": "2027-06-01 10:00", "text": "from v1.8"} in json.loads(back.read_text(encoding="utf-8"))
+assert "r" in tasks.remind_me(f"{datetime.datetime.now() + datetime.timedelta(days=3):%Y-%m-%d %H:%M}", "gym", repeat="weekly")
+assert tasks.remind_me("2027-01-01 09:00", "x", repeat="yearly").startswith("error")
+
 # ---- v1.8: plain commands skip the model, through the same checks, Allow cards and audit ----
 router._apps = (time.time() + 3600, ["Notepad", "Notepad++", "Google Chrome", "Calculator", "Blender 4.2", "Blender 5.2"])
 for q, want in [("Set the volume to 40%", ("pc_controls", {"volume": 40})), ("Hey Lucky, mute please", ("pc_controls", {"mute": "on"})),
@@ -1055,14 +1215,13 @@ with tempfile.TemporaryDirectory() as t4:
     Path(t4, "Secret").mkdir()
     assert agent.ask(f"open {Path(t4, 'Secret')}", on_text=lambda s: None, on_confirm=lambda text: True).startswith("You've put that folder off limits")
     indexer.private = real_private
-    real_rem, settings.REMINDERS = settings.REMINDERS, Path(t4, "reminders.json")
     assert agent.ask("set a timer for 10 minutes", on_text=lambda s: None) == "Timer set for 10 minutes."
-    assert json.loads(settings.REMINDERS.read_text())[0]["text"] == "Timer: 10 minutes is up"
+    assert any(j["text"] == "Timer: 10 minutes is up" for j in tasks.jobs())
     settings.ROUTE = False  # switched off: even a plain command goes to the model
     with contextlib.suppress(AssertionError):
         agent.ask("mute", on_text=lambda s: None)
         raise RuntimeError("didn't ask the model")
-    settings.ROUTE, settings.REMINDERS, settings.AUDIT, os.startfile = True, real_rem, real_audit, real_start
+    settings.ROUTE, settings.AUDIT, os.startfile = True, real_audit, real_start
     urllib.request.urlopen = real_urlopen
 router._apps = (0.0, [])
 
@@ -1162,10 +1321,10 @@ ctypes.windll.user32.DestroyWindow(w)
 hook = pc_events.foreground_hook()
 assert hook and ctypes.windll.user32.UnhookWinEvent(ctypes.c_void_p(hook))
 with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as t6:
-    real_rem, settings.REMINDERS = settings.REMINDERS, Path(t6, "reminders.json")
-    later = datetime.datetime.now() + datetime.timedelta(days=2)
-    settings.REMINDERS.write_text(json.dumps([{"at": f"{later:%Y-%m-%d %H:%M}", "text": "far off"}]), encoding="utf-8")
-    assert memory.next_due() == later.replace(second=0, microsecond=0)
+    real_tdb, settings.TASKS_DB = settings.TASKS_DB, Path(t6, "memory", "tasks.db")
+    later = (datetime.datetime.now() + datetime.timedelta(days=2)).replace(second=0, microsecond=0)
+    tasks.add_job("far off", f"{later:%Y-%m-%d %H:%M}")
+    assert tasks.next_due() == later.timestamp()
     shown = []
     fake = types.SimpleNamespace(tray=types.SimpleNamespace(notify=lambda title, text: shown.append(text)))
     real_check, lucky.REMIND_CHECK = lucky.REMIND_CHECK, 3600  # so only an event can wake it
@@ -1173,23 +1332,24 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as t6:
     loop = threading.Thread(target=lucky.Lucky.remind_loop, args=(fake,), daemon=True)
     loop.start(); time.sleep(0.3)
     def add_due(text):
-        items = json.loads(settings.REMINDERS.read_text(encoding="utf-8"))
-        settings.REMINDERS.write_text(json.dumps(items + [{"at": f"{datetime.datetime.now():%Y-%m-%d %H:%M}", "text": text}]), encoding="utf-8")
+        tasks.add_job(text, f"{datetime.datetime.now():%Y-%m-%d %H:%M}")
     for text, kind in [("set just now", "reminder_set"), ("missed while asleep", "resume"), ("clock moved", "time_change")]:
         add_due(text); bus.publish(kind)
         t = time.time()
         while text not in shown and time.time() - t < 3:
             time.sleep(0.01)
         assert text in shown, (kind, shown)
-    assert "far off" not in shown and memory.next_due() == later.replace(second=0, microsecond=0)
-    good = settings.REMINDERS.read_text(encoding="utf-8")
-    settings.REMINDERS.write_text('[{"at": "not a time", "text": "x"}]', encoding="utf-8")  # broken by hand
-    bus.publish("reminder_set"); time.sleep(0.5)
-    assert loop.is_alive()  # it says so in the log and carries on
-    settings.REMINDERS.write_text(good, encoding="utf-8")
+    assert "far off" not in shown and tasks.next_due() == later.timestamp()
+    with closing(tasks.connect()) as con:  # a row broken by hand: that one fails, the others still come
+        con.execute("insert into jobs(kind, payload, local_at, due_utc, created, updated) values ('notify', 'x', 'not a time', 0, '', '')")
+    add_due("after the broken one"); bus.publish("reminder_set")
+    t = time.time()
+    while "after the broken one" not in shown and time.time() - t < 3:
+        time.sleep(0.01)
+    assert loop.is_alive() and "after the broken one" in shown and any(j["status"] == "failed" for j in tasks.jobs())
     fake.tray = None; bus.publish("reminder_set"); loop.join(3)
-    assert not loop.is_alive()  # ended before the real reminders file is back
-    lucky.REMIND_CHECK, settings.REMINDERS = real_check, real_rem
+    assert not loop.is_alive()
+    lucky.REMIND_CHECK, settings.TASKS_DB = real_check, real_tdb
     modes.CURRENT = "balanced"
 got.clear()
 for kind in ["startup", "foreground", "fullscreen", "memory_low", "memory_ok", "files_changed", "index_started",

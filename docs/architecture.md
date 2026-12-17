@@ -20,7 +20,8 @@ Imports point one way only, from the top of this list down. Nothing imports `luc
 | `registry.py` | `FUNCS` (the tools the model can call), their schemas (from each function's signature and docstring), `typed` and `bad_args` | Tool registration, argument validation |
 | `permissions.py` | `RISK` (read, online, local, act for every tool), `CONFIRM` (the Allow/Deny hook), the outcomes `NO`, `REFUSED`, `Failed`, `OFFLINE` | Permission management |
 | `audit.py` | One line per action in `audit.jsonl`: never message text or file contents | Audit logging |
-| `memory.py` | Saved memories (`memory/memory.db`: remember, correct, forget, recall by full-text search, import from and export to memory.md's format), `remind_me` and due reminders (reminders.json) | Personal memory |
+| `tasks.py` | To-dos and scheduled reminders (`memory/tasks.db`): `remind_me`, `add_task`, `list_tasks`, `change_task`, and `tick()`, which shows due reminders (notifications only) | Personal tasks |
+| `memory.py` | Saved memories (`memory/memory.db`: remember, correct, forget, recall by full-text search, import from and export to memory.md's format) | Personal memory |
 | `tools_local.py` | Tools that only look at this PC: the index, files, system facts, screen, images, clipboard, history | Tools |
 | `tools_actions.py` | Opening, starting, closing, moving, writing, editing, running, Recycle Bin | Tools |
 | `tools_web.py` | Websites in Edge; weather, web search and pages through the public-address-only connection | Tools |

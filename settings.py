@@ -69,6 +69,7 @@ REMINDERS = HERE / "reminders.json"
 ONLINE = True  # answers from the internet (weather, web_search, read_webpage, YouTube lookups); ⚙ Settings switches it
 MEMORY = True  # saved memories: remembered and recalled (Settings › Memory switches it off)
 MEMORY_DB = HERE / "memory" / "memory.db"  # its folder is readable by this Windows account only
+TASKS_DB = HERE / "memory" / "tasks.db"  # to-dos and scheduled reminders (the same private folder)
 AUDIT = HERE / "audit.jsonl"  # one line per action: when, which tool, what was asked, the answer, how it went
 SEARCH = {"youtube": "https://www.youtube.com/results?search_query=", "google": "https://www.google.com/search?q=",
           "bing": "https://www.bing.com/search?q="}  # open_website searches these directly; other sites via Bing
