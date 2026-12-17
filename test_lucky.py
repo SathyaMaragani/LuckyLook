@@ -1387,6 +1387,8 @@ got = tasks.tick(at, lambda t: None)
 assert any(g.startswith("Today: ") and "overdue" in g for g in got), got
 tasks.tick(at + 3 * 86400, lambda t: None)
 assert not any(g.startswith("Today") for g in tasks.tick(at + 3 * 86400 + 60, lambda t: None))  # skipped, not caught up
+permissions.CONFIRM = allow
+assert execution.run_tool("change_task", {"item": f"r{bj['id']}", "action": "snooze", "minutes": 5}).startswith("error: that's the daily briefing")
 assert today.schedule("") == "" and today.briefing_time() == ""
 # v2.2: what changed in a project (its files of the last week, its open to-dos; read-only, no model)
 (proj / "spec.md").write_text("new spec", encoding="utf-8")

@@ -65,7 +65,7 @@ These follow the roadmap at the end of [the v1.9 spec](LuckyLook_v1.9_Agent_Impl
 ### Not built
 
 - **Natural voice:** it needs a new voice model downloaded, which needs the owner's approval. The current Piper voices stay.
-- **Documents in Word or PDF format:** no Word or PDF library is installed, and adding one is a new dependency. Briefings and plans are Markdown, which Word and most editors open.
+- **Documents in Word or PDF format:** `pypdf` is installed for reading PDFs, but nothing installed writes formatted Word or PDF documents, and adding one is a new dependency. Briefings and plans are Markdown, which Word and most editors open.
 - **Managing other programs' notifications:** that would mean reading or changing Windows settings. Only LuckyLook's own notifications are managed.
 
 ## Where this leaves the roadmap

@@ -366,6 +366,9 @@ def change_task(item: str, action: str, minutes: int = 0, title: str = "", due: 
             return f"error: no open {item}"
         if action == "edit" and memory.not_storable(title):
             return f"refused: not saved, because {memory.not_storable(title)}."
+        if kind == "r" and action in ("snooze", "edit") and \
+                con.execute("select kind from jobs where id = ?", (num,)).fetchone()[0] != "notify":
+            return "error: that's the daily briefing: change its time in Settings › Today (or cancel it)"
         what = {"done": "mark done", "cancel": "cancel", "snooze": f"snooze by {max(1, minutes)} minutes", "edit": "change"}[action]
         change = "" if action != "edit" else "\n\nto:\n\n" + "\n".join(x for x in (memory.one_line(title), due.strip()) if x)
         if not permissions.CONFIRM(f"{what} this {'task' if kind == 't' else 'reminder'}:\n\n{row[0]}{change}\n"):
