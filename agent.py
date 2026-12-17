@@ -12,6 +12,7 @@ import urllib.error
 import urllib.request
 
 import execution
+import memory
 import permissions
 import events
 import modes
@@ -65,8 +66,8 @@ Be concise. Now: {now:%A %Y-%m-%d %H:%M}. Yesterday was {yesterday:%A %Y-%m-%d}.
 # About the user
 {read("me.md")}
 
-# Remembered facts
-{read("memory.md") or "(none yet)"}"""
+# Remembered facts (from memory.md; newer ones come with the question)
+{memory.legacy_text() or "(none here)"}"""
 
 
 # an answer that only announces an action ("I'll open...", "Opening YouTube now!") rather than giving a result
@@ -97,7 +98,12 @@ def ask(question, history=(), on_text=lambda s: print(s, end="", flush=True), on
     events.publish("model_busy", what="chat")  # (a routed command never gets here: the model stays idle)
     try:
         system = system_prompt() + (SPOKEN if spoken else "")
-        messages = [{"role": "system", "content": system}, *history, {"role": "user", "content": question}]
+        try:
+            recalled = memory.note(memory.recall(question))  # with the question, so the cached prompt before it stays valid
+        except Exception as e:  # a locked or damaged memory store mustn't stop the answer
+            print(f"memory: {e!r}", flush=True)
+            recalled = ""
+        messages = [{"role": "system", "content": system}, *history, {"role": "user", "content": question + recalled}]
         content, retried, acted, nudged = "", False, False, False
         tools = tool_select.pick(question) if settings.TOOL_SELECT else registry.SCHEMAS  # (kept for every step)
         for _ in range(settings.MAX_STEPS):

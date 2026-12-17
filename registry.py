@@ -12,7 +12,7 @@ import tools_web
 
 
 FUNCS = {f.__name__: f for f in [tools_local.search_content, tools_local.search_meaning, tools_local.find_files, tools_local.find_folders, tools_local.read_file, tools_local.list_dir, tools_local.system_info,
-                                  tools_local.recent_files, tools_local.look_at_image, tools_local.look_at_screen, tools_local.clipboard, tools_local.browser_history, memory.remember,
+                                  tools_local.recent_files, tools_local.look_at_image, tools_local.look_at_screen, tools_local.clipboard, tools_local.browser_history, memory.remember, memory.forget_memory,
                                   tools_web.weather, tools_web.web_search, tools_web.read_webpage,
                                   memory.remind_me, desktop.pc_controls, tools_chat.send_message, tools_chat.call, tools_chat.telegram_chats, tools_chat.telegram_read,
                                   tools_chat.telegram_search, tools_chat.telegram_download, tools_actions.open_item, tools_actions.open_app, tools_web.open_website, tools_actions.close_app, tools_actions.move_item, tools_actions.create_folder,

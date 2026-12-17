@@ -27,6 +27,7 @@ Kinds and their data:
   files_changed count
   index_started, index_finished              full passes
   reminder_set, reminder_due   text
+  memory_changed                             a memory was saved, corrected or forgotten (no content)
   model_busy, model_idle       what (chat, meaning, pictures): only around LuckyLook's own calls to the model. They
                                can overlap (a chat while pictures are described): keep count per `what`
 """

@@ -36,6 +36,13 @@
           </select></div>
         </section>
         <section class="card">
+          <h4><i class="ic ic-chat"></i>Memory</h4>
+          <label class="opt"><span><b>Remember what I ask</b><small>Say “remember…” and LuckyLook keeps it here and brings up what fits each question. Off: nothing new is saved or recalled. Kept on this PC as plain text, readable by your Windows account only.</small></span><input type="checkbox" class="switch" data-set="memory"></label>
+          <div class="opt hidden" id="mem-legacy"><span><b>Older memories</b><small id="mem-legacy-text"></small></span><button class="btn" id="mem-import">Import…</button></div>
+          <div id="mem-list"></div>
+          <div class="opt"><span><b>Export</b><small>A copy in Downloads (synced too, if OneDrive backs up Downloads), also how to take them back to v1.8 (paste into memory.md).</small></span><button class="btn" id="mem-export">Export</button></div>
+        </section>
+        <section class="card">
           <h4><i class="ic ic-globe"></i>Internet</h4>
           <label class="opt"><span><b>Answers from the internet</b><small>Weather, web searches, reading web pages, and searching websites. Off: LuckyLook looks nothing up online, so your words stay on this PC (Telegram, if connected, still works, and it can still open a website you name).</small></span><input type="checkbox" class="switch" data-set="online"></label>
         </section>
@@ -204,6 +211,30 @@ function fill(s) {
   $("#model-now").textContent = s.model + " · after changing settings by hand, restart";
   $("#mode-pick").value = s.mode;
   $("#mode-help").textContent = (MODE_HELP[s.mode] || "") + (s.mode === "auto" ? " Now: " + s.mode_now[0].toUpperCase() + s.mode_now.slice(1) + "." : "");
+  const list = $("#mem-list");
+  list.innerHTML = "";
+  if (!s.memories.length) list.append(el("div", "opt", "Nothing saved yet."));
+  for (const m of s.memories) {
+    const row = el("div", "opt"), text = el("span", "");
+    text.append(el("b", "", m.content), el("small", "", [m.kind, m.project, "saved " + m.updated.slice(0, 10)].filter(Boolean).join(" · ")));
+    const btns = el("span", "row-btns"), edit = el("button", "btn", "Edit…"), forget = el("button", "btn", "Forget");
+    edit.onclick = () => {
+      const now = prompt("Correct this memory (the old text is kept as replaced):", m.content);
+      if (now && now.trim() !== m.content) api().correct(m.id, now).then(fill).catch((e) => LL.toast(String(e.message || e)));
+    };
+    forget.onclick = () => { if (confirm("Forget this for good?\n\n" + m.content)) api().forget(m.id).then(fill); };
+    btns.append(edit, forget);
+    row.append(text, btns);
+    list.append(row);
+  }
+  const [lines, refused] = s.legacy;
+  $("#mem-legacy").classList.toggle("hidden", !lines.length && !refused.length);
+  $("#mem-legacy-text").textContent = `${lines.length} line(s) in memory.md, still read as before. Import makes them editable here, as preferences (recalled with every question, like now); memory.md itself isn't changed.`;
+  $("#mem-import").onclick = () => {
+    const text = "Import these from memory.md?\n\n" + lines.map((l) => "• " + l).join("\n") +
+      (refused.length ? `\n\nNot imported (${refused.length}): ` + refused.map(([, why]) => why).join("; ") : "");
+    if (confirm(text)) api().import_memories().then(fill);
+  };
   $("#mic-error").textContent = s.mic_error || "";
   $("#mic-error").classList.toggle("hidden", !s.mic_error);
 }
@@ -216,6 +247,7 @@ document.querySelectorAll("[data-do]").forEach((b) => (b.onclick = () => {
   if (b.dataset.do === "telegram") LL.toast("A window opened: follow its steps, then come back here.");
   if (b.dataset.do === "reindex") LL.toast("Reindexing all drives in the background");
 }));
+$("#mem-export").onclick = () => api().export_memories().then((p) => LL.toast("Saved to " + p));
 $("#tg-disconnect").onclick = () => {
   if (confirm("Disconnect Telegram? LuckyLook logs out and forgets the login on this PC.")) api().do("disconnect_telegram").then(() => api().settings().then(fill));
 };

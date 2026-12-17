@@ -242,6 +242,7 @@ STEPS = {  # what each tool is doing, in plain words, and which argument to show
     "recent_files": ("Checking recent files", ""), "look_at_image": ("Looking at the picture", "path"),
     "look_at_screen": ("Looking at your screen", ""), "clipboard": ("Reading the clipboard", ""),
     "browser_history": ("Searching your browsing history", "search"), "remember": ("Remembering", "fact"),
+    "forget_memory": ("Forgetting", "id"),
     "remind_me": ("Setting a reminder", "text"), "open_item": ("Opening", "path"), "open_app": ("Starting", "name"),
     "open_website": ("Opening in Edge", "search"), "close_app": ("Closing", "name"), "move_item": ("Moving", "path"),
     "create_folder": ("Creating a folder", "path"), "write_file": ("Writing", "path"), "edit_file": ("Editing", "path"),
@@ -485,6 +486,7 @@ class Lucky:
         self.fullscreen, self.listen_where, self.spoken_turn = False, "popup", False
         voice.VOICE = self.prefs.get("voice", voice.VOICE)  # chosen on the Settings page
         settings.ONLINE = self.prefs.get("online", settings.ONLINE)
+        settings.MEMORY = self.prefs.get("memory", settings.MEMORY)
         modes.start(self.prefs.get("mode", settings.MODE))
         self.mic_error = ""  # why "Hey Lucky" couldn't start, for the Settings page
         self.widget_on = self.prefs.get("tab", self.widget_on)
@@ -1090,7 +1092,8 @@ class Api:
                 print(f"telegram: {e!r}", flush=True)
         return {"speak": p["speak"], "wake": p["wake"], "voice": voice.VOICE, "voices": VOICES, "tab": self._l.widget_on,
                 "hotkey": HOTKEY, "model": settings.MODEL, "telegram": linked, "telegram_name": name,
-                "online": settings.ONLINE, "mic_error": self._l.mic_error, "mode": modes.CHOSEN, "mode_now": modes.CURRENT}
+                "online": settings.ONLINE, "mic_error": self._l.mic_error, "mode": modes.CHOSEN, "mode_now": modes.CURRENT,
+                "memory": settings.MEMORY, "memories": memory.listing(), "legacy": memory.import_preview()}
 
     def set(self, name, value):
         """Changes one setting from the Settings page; returns them all again."""
@@ -1108,6 +1111,8 @@ class Api:
             p["tab"] = self._l.widget_on = bool(value)  # tab_loop moves the tab within a second
         elif name == "online":
             p["online"] = settings.ONLINE = bool(value)
+        elif name == "memory":
+            p["memory"] = settings.MEMORY = bool(value)
         elif name == "mode":
             self._l.choose_mode(value)
         else:
@@ -1128,6 +1133,29 @@ class Api:
             lk.q.put((what, None))
         else:
             raise ValueError(f"no button {what!r}")
+
+    # --- Settings › Memory: the user's own clicks, so no Allow card ---
+
+    def forget(self, mid):
+        memory.delete(int(mid))
+        return self.settings()
+
+    def correct(self, mid, text):
+        """An edit is a correction: the old text is kept, marked as replaced."""
+        old = next(m for m in memory.listing() if m["id"] == int(mid))
+        memory.add(text, old["kind"], old["project"], replaces=old["id"])  # raises with why, if it can't be saved
+        return self.settings()
+
+    def export_memories(self):
+        """Saves the memories, in memory.md's format, to Downloads and shows the file."""
+        out = Path.home() / "Downloads" / f"LuckyLook memories {datetime.date.today()}.md"
+        out.write_text("# LuckyLook memories\n\n" + memory.export_md(), encoding="utf-8")
+        self.reveal(str(out))
+        return str(out)
+
+    def import_memories(self):
+        memory.import_legacy()
+        return self.settings()
 
     def decide(self, cid, ok):
         done, answer = self._l.waiting.get(cid, (None, None))
