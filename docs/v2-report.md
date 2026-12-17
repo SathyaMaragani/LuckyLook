@@ -130,6 +130,11 @@ These follow the roadmap at the end of [the v1.9 spec](LuckyLook_v1.9_Agent_Impl
   - first step: 2.83 s (2.91 s before).
   - The tool selector still scores lower (39/42), so it stays off.
   - Ollama had rejected one tool call the model got wrong. The benchmark now counts that as a wrong pick instead of crashing.
+- **With every service connected (45 tools, 5 connector questions added):**
+  - right first tool: 47/47;
+  - median prompt: 6,259 tokens;
+  - first step: 2.72 s.
+  - The selector scores 43/47, so it stays off. More tools haven't made the model's choices worse.
 
 ## Connected services (v2.1): built, not yet connected
 

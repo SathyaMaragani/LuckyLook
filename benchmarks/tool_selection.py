@@ -64,6 +64,11 @@ CASES = [
     ("thanks, that's all", set()),
     ("press the Play button in the Spotify window", {"read_window", "use_window"}),
     ("tick Word wrap in Notepad's Format menu", {"read_window", "use_window"}),
+    ("any unread emails from the bank?", {"gmail"}),
+    ("what's on my google calendar this week", {"calendar"}),
+    ("which github issues are assigned to me", {"github"}),
+    ("find the budget sheet in my google drive", {"drive_files"}),
+    ("search my notion for the trip plan", {"notion_search"}),
 ]
 
 
