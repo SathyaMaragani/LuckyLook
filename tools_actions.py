@@ -83,6 +83,7 @@ def to_recycle_bin(path):
 
 def write_file(path: str, text: str):
     """Create a file with this text: code, notes, a list, anything (e.g. path D:\\Code\\hello.py, text: the whole program).
+    A path ending .docx or .pdf makes a Word or PDF document: # headings, - bullets and **bold** in the text are formatted.
     path: the full path; missing folders are created. If the file exists, the old one goes to the Recycle Bin first.
     Asks the user first, showing them the text."""
     if os.path.isdir(path):
@@ -96,10 +97,66 @@ def write_file(path: str, text: str):
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
     text = text.replace("\r\n", "\n")  # Windows adds its own \r when writing
     text = text if text.endswith("\n") else text + "\n"
+    if Path(path).suffix.lower() in (".docx", ".pdf"):
+        return document(path, text, old)
     Path(path).write_text(text, encoding="utf-8")
     if Path(path).read_text(encoding="utf-8") != text:
         return permissions.Failed(f"wrote {path}, but reading it back gave different text")
     return f"{'replaced' if old else 'created'} {path} ({len(text.splitlines())} lines)"
+
+
+def blocks(text):
+    """Markdown-ish text → [(kind, words)]: kind "h1".."h3", "li" or "p"; **bold** stays in the words."""
+    out = []
+    for line in text.splitlines():
+        s = line.strip()
+        if not s:
+            continue
+        m = re.match(r"(#{1,3})\s+(.*)", s)
+        if m:
+            out.append((f"h{len(m[1])}", m[2]))
+        elif re.match(r"[-*•]\s+", s):
+            out.append(("li", re.sub(r"^[-*•]\s+", "", s)))
+        else:
+            out.append(("p", s))
+    return out
+
+
+def document(path, text, old):
+    """Writes a .docx (python-docx) or .pdf (fpdf2, Segoe UI so any language shows) and reads it back to check."""
+    parts = blocks(text)
+    plain = [re.sub(r"\*\*(.+?)\*\*", r"\1", w) for _, w in parts]
+    if path.lower().endswith(".docx"):
+        import docx
+        d = docx.Document()
+        for (kind, words) in parts:
+            para = d.add_heading(level=int(kind[1])) if kind[0] == "h" else \
+                d.add_paragraph(style="List Bullet" if kind == "li" else None)
+            for i, bit in enumerate(re.split(r"\*\*(.+?)\*\*", words)):
+                para.add_run(bit).bold = bool(i % 2) or None
+        d.save(path)
+        back = [p.text for p in docx.Document(path).paragraphs]
+    else:
+        from fpdf import FPDF
+        from pypdf import PdfReader
+        __import__("logging").getLogger("fontTools").setLevel(40)  # (its font-subsetting notes are noise)
+        fonts = Path(os.environ.get("WINDIR", r"C:\Windows")) / "Fonts"
+        pdf = FPDF()
+        pdf.add_font("ui", "", str(fonts / "segoeui.ttf"))
+        pdf.add_font("ui", "B", str(fonts / "segoeuib.ttf"))
+        pdf.add_page()
+        for kind, words in parts:
+            size = {"h1": 18, "h2": 15, "h3": 13}.get(kind, 11)
+            pdf.set_font("ui", "B" if kind[0] == "h" else "", size)
+            pdf.multi_cell(0, size * 0.55, ("•  " if kind == "li" else "") + words, markdown=True,
+                           new_x="LMARGIN", new_y="NEXT")
+            pdf.ln(2)
+        pdf.output(path)
+        back = [" ".join(PdfReader(path).pages[i].extract_text().split()) for i in range(len(PdfReader(path).pages))]
+    found = " ".join(back)
+    if plain and plain[0].split()[0] not in found:
+        return permissions.Failed(f"wrote {path}, but reading it back didn't find its text")
+    return f"{'replaced' if old else 'created'} {path} ({len(parts)} headings and paragraphs)"
 
 
 def shorten(text, prefix=""):

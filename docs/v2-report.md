@@ -64,10 +64,23 @@ These follow the roadmap at the end of [the v1.9 spec](LuckyLook_v1.9_Agent_Impl
 
 ### Not built
 
-- **Natural voice:** it needs a new voice model downloaded, which needs the owner's approval. The current Piper voices stay.
-- **Documents in Word or PDF format:** `pypdf` is installed for reading PDFs, but nothing installed writes formatted Word or PDF documents, and adding one is a new dependency. Briefings and plans are Markdown, which Word and most editors open.
 - **Managing other programs' notifications:** that would mean reading or changing Windows settings. Only LuckyLook's own notifications are managed.
 
+### Correction: the natural voice was already there
+
+- This section first said a natural voice needed a download. That was wrong.
+- LuckyLook's default voice has been Kokoro (`af_heart`) since v1.6, and its model (325 MB) was already in `voice-models\kokoro`.
+- **Checked:** it loads in 1.2 s and speaks a 2.4 s sentence in 0.98 s. Nothing was downloaded.
+
+### Built (with the owner's approval to add two libraries): Word and PDF documents
+
+- **How:** `write_file` to a path ending `.docx` or `.pdf` makes a formatted document. `# headings`, `- bullets` and `**bold**` in the text are formatted.
+  - Word through `python-docx`.
+  - PDF through `fpdf2`, with Windows' Segoe UI font, so ₹, é and other scripts show.
+- **Same safeguards as any file:** the Allow card shows the text, and an old file goes to the Recycle Bin.
+- **Checked:** the file is read back after writing (Word paragraphs, or PDF text through `pypdf`).
+- **Phrases:** "save my briefing as a PDF" and "save my briefing as Word".
+- **Tested:** heading and bullet styles, the bold run, non-English characters in the PDF, and replacing a file.
 ## Where this leaves the roadmap
 
 | Item | Status |
@@ -75,4 +88,11 @@ These follow the roadmap at the end of [the v1.9 spec](LuckyLook_v1.9_Agent_Impl
 | v2.0 native migration | Decided: keep the existing host (measured; the prototype is a reference) |
 | v2.1 connected services | Blocked: the owner's accounts and authorization |
 | v2.2 more workflows, project context | "What changed in <project>" built; computer use deliberately not built |
-| v2.3 proactive, notifications, documents | Quiet hours and saving the briefing built; natural voice blocked (model download) |
+| v2.3 proactive, notifications, documents | Quiet hours, saving the briefing, Word and PDF documents built; the natural voice was already the default |
+
+## Live checks after v1.9.0 (December 2026)
+
+- **Popup open time** (LuckyLook's own toggle message, 3 opens): 40, 31, 31 ms. Memory 249 MB, idle CPU 1.02% of one core with "Hey Lucky" on.
+- **Microphone:** Windows access is now Allow at all three levels, and "Hey Lucky" starts with no error. But every input device delivers digital silence (peak 0–1 of 32,767) while Windows shows the input unmuted at 59%. That points to the laptop's hardware mic-mute key or a Lenovo Vantage privacy switch. A spoken "Hey Lucky" check waits on that.
+- **Tray menu, modes, Settings:** LuckyLook's windows are excluded from screen capture on purpose (`SetWindowDisplayAffinity`), so they can't be checked from screenshots. Opening and restoring the app window was checked through its window state.
+- **Folder permissions:** the project folder now allows only the owner's account, SYSTEM and Administrators, and every file inside inherits that. New files (for example `index.db-wal`, a rewritten `prefs.json`) get it too. No file in the folder is readable by other accounts (checked recursively).

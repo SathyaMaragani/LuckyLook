@@ -8,3 +8,5 @@ vosk
 sounddevice
 uiautomation
 telethon
+python-docx
+fpdf2

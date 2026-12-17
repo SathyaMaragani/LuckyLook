@@ -1421,6 +1421,22 @@ assert router.run(hit) == "Okay, I didn't." and not (wtmp / "briefing.md").exist
 permissions.CONFIRM = allow
 router.run(hit)
 assert (wtmp / "briefing.md").read_text(encoding="utf-8").startswith("**")
+# Word and PDF documents from write_file (formatted from # headings, - bullets, **bold**), read back to check
+assert router.route("save my briefing as a pdf", [])[1]["path"].endswith(".pdf")
+assert router.route("save the daily briefing as word", [])[1]["path"].endswith(".docx")
+memo = "# Trip plan\n\nLeave **Friday** at 9.\n\n## Packing\n- passport\n- charger ₹ café\n"
+for ext in (".docx", ".pdf"):
+    said = execution.run_tool("write_file", {"path": str(wtmp / f"plan{ext}"), "text": memo})
+    assert said.status == "allowed" and "5 headings and paragraphs" in said, said
+import docx
+d = docx.Document(str(wtmp / "plan.docx"))
+assert [p.text for p in d.paragraphs] == ["Trip plan", "Leave Friday at 9.", "Packing", "passport", "charger ₹ café"]
+assert d.paragraphs[0].style.name == "Heading 1" and d.paragraphs[3].style.name == "List Bullet"
+assert [r.text for r in d.paragraphs[1].runs if r.bold] == ["Friday"]
+from pypdf import PdfReader
+pdf_text = " ".join(PdfReader(str(wtmp / "plan.pdf")).pages[0].extract_text().split())
+assert "Trip plan" in pdf_text and "passport" in pdf_text and "café" in pdf_text, pdf_text
+assert execution.run_tool("write_file", {"path": str(wtmp / "plan.pdf"), "text": "# Again"}).startswith("replaced")
 settings.AUDIT = real_audit
 permissions.CONFIRM, indexer.DB = real_confirm, real_db
 urllib.request.urlopen = real_urlopen
