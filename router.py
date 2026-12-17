@@ -159,6 +159,10 @@ def route(question, history=()):
                      question.strip())
     if m and len(m[6]) >= 2 and (os.path.isdir(m[6]) or today.project_path(m[6]) or indexed_folder(m[6])):
         return "workflow", {"template": "briefing", "target": today.project_path(m[6]) or m[6]}, None  # (only for a real folder: "brief me on the news" goes to the model)
+    m = re.fullmatch(r"(?i)what('s| has| have)? changed in (the |my )?(.+?)( project| folder)?( this week| lately| recently)?[?.!]*",
+                     question.strip())
+    if m and (os.path.isdir(m[3]) or today.project_path(m[3])):
+        return "workflow", {"template": "changes", "target": today.project_path(m[3]) or m[3]}, None
     if re.fullmatch(r"(resume|continue|carry on with) (the |my )?(last )?workflow", q):
         return "workflow", {"template": "resume"}, None
     if re.fullmatch(r"(show |what'?s |what is )?(the |my )?(last )?workflow('?s)?( status)?", q):

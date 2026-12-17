@@ -30,7 +30,7 @@ import tasks
 
 READS = {"find_files", "find_folders", "read_file", "list_dir", "list_tasks"}
 ACTS = {"write_file", "create_folder", "move_item"}
-INTERNAL = {"summarize", "daily_plan", "preview"}  # worked out here, no tool
+INTERNAL = {"summarize", "daily_plan", "preview", "changes"}  # worked out here, no tool
 TOOLS = READS | ACTS | INTERNAL
 MAX_STEPS = 60
 MAX_MOVES = 40  # files one "organize" moves; the rest wait for the next one
@@ -144,9 +144,18 @@ def next_organize(target, done):
     return []
 
 
+def next_changes(target, done):
+    if not done:
+        return [("find_files", {"under": target, "modified_within_days": 7, "sort": "recent", "limit": 15}, [])]
+    if done[-1]["tool"] == "find_files" and done[-1]["status"] == "succeeded":
+        return [("changes", {}, [done[-1]["seq"]])]
+    return []
+
+
 TEMPLATES = {"briefing": ("Brief me on {}", next_briefing), "daily_plan": ("Plan my day", next_daily_plan),
-             "organize": ("Organize {}", next_organize)}
-FINAL = {"briefing": "write_file", "daily_plan": "daily_plan", "organize": "preview"}  # no such step done: not a success
+             "organize": ("Organize {}", next_organize), "changes": ("What changed in {}", next_changes)}
+FINAL = {"briefing": "write_file", "daily_plan": "daily_plan", "organize": "preview",
+         "changes": "changes"}  # no such step done: not a success
 
 
 # --- the steps worked out here ---
@@ -226,6 +235,20 @@ def internal(tool, wf, done):
     if tool == "daily_plan":
         text = daily_plan()
         return text, f"{len(tasks.open_tasks())} open tasks"
+    if tool == "changes":  # a project's last week: its changed files (newest first) and its open to-dos
+        found = ok_results(done, "find_files")[-1]["result"].splitlines()
+        lines = [line.rsplit("  ", 2) for line in found[1:]]
+        name = Path(wf["target"]).name
+        projects = [p for p in __import__("today").projects() if os.path.normcase(p["path"]) == os.path.normcase(wf["target"])]
+        if projects:
+            name = projects[0]["name"]
+        todo = [t for t in tasks.open_tasks() if t["project"].lower() == name.lower()]
+        out = [f"**{name}, the last 7 days:** {found[0].split(' matching')[0] if found else 0} files changed."]
+        out += [f"- {Path(p).relative_to(wf['target']) if p.lower().startswith(wf['target'].lower()) else p} ({when})"
+                for p, _, when in (x for x in lines if len(x) == 3)]
+        if todo:
+            out += ["", f"Open to-dos for {name}:"] + [f"- {t['title']}" + (f" (due {t['due']})" if t["due"] else "") for t in todo]
+        return "\n".join(out), f"{len(lines)} files listed, {len(todo)} to-dos"
     if tool == "preview":
         listing = ok_results(done, "list_dir")[-1]["result"]
         plan = preview(wf["target"], listing)
@@ -401,7 +424,7 @@ def timeline(wid):
         note = s["evidence"] if s["status"] != "succeeded" or s["tool"] in ACTS else ""
         lines.append(f"{s['seq']}. {MARK.get(s['status'], '·')} {s['tool'].replace('_', ' ')} {what}".rstrip()
                      + (f" — {s['status']}" if s["status"] != "succeeded" else "") + (f" ({note})" if note else ""))
-        if s["tool"] in ("daily_plan",) and s["status"] == "succeeded":
+        if s["tool"] in ("daily_plan", "changes") and s["status"] == "succeeded":
             final = s["result"]
         if s["tool"] == "write_file" and s["status"] == "succeeded":
             final = f"Saved the briefing to {s['args']['path']}."

@@ -32,6 +32,7 @@ For longer conversations there's the **LuckyLook app**: your chats on the left, 
   - "brief me on <folder or project>": finds its documents, reads them, writes a short briefing into that folder (you see it in full and click **Allow** first);
   - "plan my day": your overdue and due-today to-dos and today's reminders, in order;
   - "organize my downloads" (or a folder path): shows what would go where (Documents, Images, Videos, Audio, Archives, Installers), then asks for each folder and each file. Nothing is overwritten; up to 40 files a time.
+  - "what changed in <project>": that folder's files changed in the last 7 days, and the project's open to-dos;
   - ⏹ stops one between steps; "resume the workflow" carries on; "workflow status" shows the last one's steps.
 - **Today:** the At a glance panel shows what's overdue and due today, today's reminders, workflows to finish, your projects and what LuckyLook did lately, with where it came from and when. "daily briefing" gives it as text. Projects: "add project Orchard at D:\Code\Orchard" (then "brief me on Orchard" works by name; to-dos with that project are counted). Settings › Today: a daily briefing notification at a time you pick (off by default), and suggestions (on/off). All from this PC; no accounts.
 - **To-dos:** "add buy stamps to my list", "what's on my list?", "mark t3 done", "snooze that reminder 30 minutes", "cancel r5". Changing or cancelling something already saved asks your **Allow**.

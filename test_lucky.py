@@ -1388,6 +1388,15 @@ assert any(g.startswith("Today: ") and "overdue" in g for g in got), got
 tasks.tick(at + 3 * 86400, lambda t: None)
 assert not any(g.startswith("Today") for g in tasks.tick(at + 3 * 86400 + 60, lambda t: None))  # skipped, not caught up
 assert today.schedule("") == "" and today.briefing_time() == ""
+# v2.2: what changed in a project (its files of the last week, its open to-dos; read-only, no model)
+(proj / "spec.md").write_text("new spec", encoding="utf-8")
+indexer.update({str(proj / "spec.md")}, log=lambda *a, **k: None)
+hit = router.route("what changed in Apollo this week?", [])
+assert hit == ("workflow", {"template": "changes", "target": str(proj)}, None), hit
+said = router.run(hit)
+assert "**Apollo, the last 7 days:**" in said and "spec.md" in said and "write the beta notes" in said, said
+assert [s["tool"] for s in workflows.steps(workflows.latest())] == ["find_files", "changes"]
+assert workflows.workflow(workflows.latest())["status"] == "succeeded" and router.route("what changed in the world", []) is None
 assert "Removed the project Apollo" in router.run(router.route("remove project Apollo", [])) and proj.is_dir()
 settings.AUDIT = real_audit
 permissions.CONFIRM, indexer.DB = real_confirm, real_db
