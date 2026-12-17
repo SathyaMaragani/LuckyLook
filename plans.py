@@ -116,9 +116,10 @@ def validate(plan, goal, ran=(), whole=True):
         args.update({k: unquote_ref(v) for k, v in args.items()})
         refs = {k: v for k, v in args.items() if is_ref(v)}
         for k, v in refs.items():
-            if tool != "write_file" or k != "text" or set(v) != {"output_ref"} or v["output_ref"] not in deps:
+            if tool != "write_file" or k != "text" or set(v) != {"output_ref"} or v["output_ref"] not in deps \
+                    or seen.get(v["output_ref"]) not in ("compose", "daily_plan"):
                 errs.append(f"{where}: {k} can't be a reference (only write_file's text can be "
-                            '{"output_ref": "<a step it depends on>"})')
+                            '{"output_ref": "<a compose step it depends on>"})')
         if tool == "compose":
             composes += 1
             if set(args) != {"instruction"} or not isinstance(args["instruction"], str) or \

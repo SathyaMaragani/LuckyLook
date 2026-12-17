@@ -233,7 +233,9 @@ def run(hit, on_tool=lambda n, a: None, on_result=lambda n, out: None, say=lambd
                 "remove": lambda: today.remove_project(args["name"])}[args["do"]]()
     if name == "make_plan":  # each of its steps goes through execution.run_tool, after the plan is approved
         on_tool(name, args)
-        return plans.make_and_run(args["request"], say, on_tool, on_result, stop)
+        said = plans.make_and_run(args["request"], say, on_tool, on_result, stop)
+        on_result(name, execution.result("done", "ok"))  # (closes its step in the chat)
+        return said
     if name == "workflow":  # each of its steps goes through execution.run_tool
         wid = workflows.latest(unfinished=args["template"] == "resume")
         if args["template"] == "status":

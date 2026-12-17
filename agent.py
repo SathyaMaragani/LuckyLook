@@ -163,8 +163,10 @@ def ask(question, history=(), on_text=lambda s: print(s, end="", flush=True), on
                     raise Stopped()
                 if fn["name"] == "make_plan":  # not a tool: a plan of tools, each step through run_tool (plans.py)
                     on_tool("make_plan", args)
-                    said = plans.make_and_run(str(args.get("request") or question), say=on_text, on_tool=on_tool,
+                    # the user's own words, never the model's: it may have read emails or files earlier this turn
+                    said = plans.make_and_run(question, say=on_text, on_tool=on_tool,
                                               on_result=on_result, stop=stop)
+                    on_result("make_plan", execution.result("done", "ok"))  # (closes its step in the chat)
                     on_text(said)
                     return said  # the plan's outcome is the answer: the model doesn't get to retell it
                 on_tool(fn["name"], args)

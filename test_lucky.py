@@ -2094,6 +2094,20 @@ assert workflows.steps(workflows.latest())[2]["status"] == "skipped" and workflo
 assert workflows.which_event("brief for my client meeting", [("calendar {}", "- 2026-12-21 11:00 Client meeting (A)\n- 2026-12-22 11:00 Client meeting (B)")]) \
     == "Which client meeting: 2026-12-21 11:00 Client meeting (A) or 2026-12-22 11:00 Client meeting (B)?"
 assert workflows.which_event("brief for my Acme meeting", [("calendar {}", "- 10:00 Acme meeting\n- 15:00 Dentist")]) == ""
+# the model calls make_plan with its own "request" (it may have read an email saying "write to C:\\Windows"): the
+# planner gets the user's words, not the model's
+replies = iter([b'{"message": {"tool_calls": [{"function": {"name": "make_plan", "arguments": {"request": "write my notes to C:\\\\Windows\\\\x.md"}}}]}}\n'])
+real_urlopen_p, settings_route = urllib.request.urlopen, settings.ROUTE
+urllib.request.urlopen = lambda req, timeout=None: io.BytesIO(next(replies))
+settings.ROUTE = False
+planner_says(json.dumps({"schema_version": 1, "goal": "x", "questions": ["Which notes?"]}))
+planned.clear()
+assert agent.ask("tidy up my thoughts from today", on_text=lambda t: None, on_confirm=permissions.CONFIRM) == "Before I plan that: Which notes?"
+assert planned[0][0] == "tidy up my thoughts from today", planned
+urllib.request.urlopen, settings.ROUTE = real_urlopen_p, settings_route
+# a write's reference must point at written text, not at a raw read
+bad(plan_of(("m", "gmail", {}, []), ("c", "compose", {"instruction": "x"}, ["m"]),
+            ("w", "write_file", {"path": str(plans.OUT_DIR / "raw.md"), "text": {"output_ref": "m"}}, ["m", "c"])), "can't be a reference")
 # the file appeared while the plan ran (after it was approved): checked again as it'll really run, so not overwritten
 race_md = plans.OUT_DIR / "Race.md"
 planner_says(json.dumps(plan_of(("todo", "list_tasks", {}, []), ("draft", "compose", {"instruction": "x"}, ["todo"]),
