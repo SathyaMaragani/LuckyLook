@@ -123,7 +123,7 @@ def blocks(text):
 
 
 def document(path, text, old):
-    """Writes a .docx (python-docx) or .pdf (fpdf2, Segoe UI so any language shows) and reads it back to check."""
+    """Writes a .docx (python-docx) or .pdf (fpdf2: Segoe UI, with Nirmala UI for Indian scripts) and reads it back."""
     parts = blocks(text)
     plain = [re.sub(r"\*\*(.+?)\*\*", r"\1", w) for _, w in parts]
     if path.lower().endswith(".docx"):
@@ -144,6 +144,11 @@ def document(path, text, old):
         pdf = FPDF()
         pdf.add_font("ui", "", str(fonts / "segoeui.ttf"))
         pdf.add_font("ui", "B", str(fonts / "segoeuib.ttf"))
+        if (fonts / "Nirmala.ttc").exists():  # Segoe UI has no Indian scripts: Hindi, Telugu, Tamil… come from Nirmala UI
+            pdf.add_font("ind", "", str(fonts / "Nirmala.ttc"), collection_font_number=0)
+            pdf.add_font("ind", "B", str(fonts / "Nirmala.ttc"), collection_font_number=1)
+            pdf.set_fallback_fonts(["ind"])
+        pdf.set_text_shaping(True)  # (uharfbuzz: joins letters the way each script needs)
         pdf.add_page()
         for kind, words in parts:
             size = {"h1": 18, "h2": 15, "h3": 13}.get(kind, 11)

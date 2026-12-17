@@ -76,11 +76,11 @@ These follow the roadmap at the end of [the v1.9 spec](LuckyLook_v1.9_Agent_Impl
 
 - **How:** `write_file` to a path ending `.docx` or `.pdf` makes a formatted document. `# headings`, `- bullets` and `**bold**` in the text are formatted.
   - Word through `python-docx`.
-  - PDF through `fpdf2`, with Windows' Segoe UI font, so ₹, é and other scripts show.
+  - PDF through `fpdf2`, with Windows' Segoe UI font. Indian scripts (Hindi, Telugu, Tamil…) fall back to Nirmala UI, and `uharfbuzz` joins their letters correctly. That's a third small library, part of the approved PDF support.
 - **Same safeguards as any file:** the Allow card shows the text, and an old file goes to the Recycle Bin.
 - **Checked:** the file is read back after writing (Word paragraphs, or PDF text through `pypdf`).
 - **Phrases:** "save my briefing as a PDF" and "save my briefing as Word".
-- **Tested:** heading and bullet styles, the bold run, non-English characters in the PDF, and replacing a file.
+- **Tested:** heading and bullet styles, the bold run, ₹, é and Hindi in the PDF, and replacing a file.
 ## Where this leaves the roadmap
 
 | Item | Status |
@@ -94,5 +94,6 @@ These follow the roadmap at the end of [the v1.9 spec](LuckyLook_v1.9_Agent_Impl
 
 - **Popup open time** (LuckyLook's own toggle message, 3 opens): 40, 31, 31 ms. Memory 249 MB, idle CPU 1.02% of one core with "Hey Lucky" on.
 - **Microphone:** Windows access is now Allow at all three levels, and "Hey Lucky" starts with no error. But every input device delivers digital silence (peak 0–1 of 32,767) while Windows shows the input unmuted at 59%. That points to the laptop's hardware mic-mute key or a Lenovo Vantage privacy switch. A spoken "Hey Lucky" check waits on that.
-- **Tray menu, modes, Settings:** LuckyLook's windows are excluded from screen capture on purpose (`SetWindowDisplayAffinity`), so they can't be checked from screenshots. Opening and restoring the app window was checked through its window state.
+- **Tray menu:** opened through LuckyLook's own tray message, then read through Windows (`MN_GETHMENU`): all 19 items are there in order, with ticks on the chosen mode and "Hey Lucky".
+- **Modes, Settings, appearance:** LuckyLook's windows are excluded from screen capture on purpose (`SetWindowDisplayAffinity`), so they can't be checked from screenshots. Opening and restoring the app window was checked through its window state.
 - **Folder permissions:** the project folder now allows only the owner's account, SYSTEM and Administrators, and every file inside inherits that. New files (for example `index.db-wal`, a rewritten `prefs.json`) get it too. No file in the folder is readable by other accounts (checked recursively).

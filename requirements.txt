@@ -10,3 +10,4 @@ uiautomation
 telethon
 python-docx
 fpdf2
+uharfbuzz
