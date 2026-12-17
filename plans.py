@@ -48,6 +48,18 @@ def is_ref(v):
     return isinstance(v, dict)
 
 
+def unquote_ref(v):
+    """The model sometimes writes a reference as a string ('{"output_ref": "b"}'): the reference it meant."""
+    if isinstance(v, str) and re.fullmatch(r'\s*\{\s*"output_ref"\s*:\s*"[^"]*"\s*\}\s*', v):
+        return json.loads(v)
+    return v
+
+
+NAMED = {"calendar": r"meeting|appointment|calendar|schedule|call with", "gmail": r"e-?mails?|inbox|gmail",
+         "github": r"github|issues|pull requests?", "drive_files": r"google drive|\bdrive\b", "notion_search": r"notion",
+         "list_tasks": r"to-?dos?|my tasks"}  # the request names it: the plan reads it (when it's available)
+WANTS_FILE = re.compile(r"(?i)\b(save[ds]?|note|document|doc|word|pdf|markdown|file it)\b")
+
 def allowed_folders(goal):
     """Where a plan may write: Documents\\LuckyLook, a saved project's folder, or a folder the request itself names."""
     import today
@@ -56,9 +68,10 @@ def allowed_folders(goal):
     return [os.path.normcase(os.path.abspath(p.rstrip(" .,;"))) for p in places]
 
 
-def validate(plan, goal, ran=()):
+def validate(plan, goal, ran=(), whole=True):
     """(errors, plan with limits clamped). Errors empty: every step may run as written. ran: ids of steps already
-    done (on resume, or checking a later step): their files may exist now."""
+    done (on resume, or checking a later step): their files may exist now. whole=False: the steps so far (a step
+    checked again just before it runs), so the rules about how a plan ends don't apply."""
     errs = []
     if not isinstance(plan, dict):
         return ["the plan isn't a JSON object"], None
@@ -100,6 +113,7 @@ def validate(plan, goal, ran=()):
         if not isinstance(args, dict):
             errs.append(f"{where}: args must be an object")
             continue
+        args.update({k: unquote_ref(v) for k, v in args.items()})
         refs = {k: v for k, v in args.items() if is_ref(v)}
         for k, v in refs.items():
             if tool != "write_file" or k != "text" or set(v) != {"output_ref"} or v["output_ref"] not in deps:
@@ -137,6 +151,11 @@ def validate(plan, goal, ran=()):
                     errs.append(f"{where}: {k} must be a full path")
                 elif indexer.private(p):
                     errs.append(f"{where}: {p} is private")
+                elif tool == "read_file" and not os.path.isfile(p):
+                    errs.append(f"{where}: {p} isn't a file" + (" (it's a folder: list_dir or find_files in it, then "
+                                                                 "read_file the files by their full paths)" if os.path.isdir(p) else ""))
+                elif tool in ("list_dir", "find_files") and not os.path.isdir(p):
+                    errs.append(f"{where}: there's no folder {p}")
         if tool in CONNECTED_READS:
             if not settings.ONLINE:
                 errs.append(f"{where}: answers from the internet are off, so {tool} can't run")
@@ -155,9 +174,19 @@ def validate(plan, goal, ran=()):
                                 "folder the request names")
                 elif os.path.exists(path) and sid not in ran:
                     errs.append(f"{where}: {path} already exists (a plan only writes new files)")
-            text = args.get("text")
-            if not is_ref(text) and (not isinstance(text, str) or len(text) > 20000):
-                errs.append(f"{where}: text must be the document, or a reference to a compose step")
+            if not is_ref(args.get("text")):  # text written now would be made up: nothing has been read yet
+                errs.append(f'{where}: text must be {{"output_ref": "<a compose step>"}}, the text written from what was read')
+    if whole and steps and isinstance(steps[-1], dict) and steps[-1].get("tool") not in ("compose", "daily_plan", "write_file"):
+        errs.append("the last step must be compose (the answer), daily_plan or write_file: reading alone answers nothing")
+    used = {s.get("tool") for s in steps if isinstance(s, dict)}
+    for tool, words in NAMED.items():
+        on = tool not in CONNECTED_READS or settings.ONLINE and connectors.connected(CONNECTED_READS[tool])
+        covered = tool in used or tool == "list_tasks" and "daily_plan" in used
+        if whole and on and not covered and re.search(words, goal, re.I):
+            errs.append(f"the request mentions what {tool} reads: include a {tool} step")
+    if whole and writes == 0 and WANTS_FILE.search(goal):
+        errs.append("the request asks for a saved note or document: end with write_file, its text "
+                    '{"output_ref": "<the compose step>"}')
     if composes > MAX_COMPOSE:
         errs.append(f"a plan may compose at most {MAX_COMPOSE} times")
     if writes > MAX_WRITES:
@@ -217,16 +246,33 @@ def tool_notes():
         s = registry.schema(registry.FUNCS[name])["function"]
         args = ", ".join(f"{k}: {v['type']}" for k, v in s["parameters"]["properties"].items())
         lines.append(f"- {name}({args}): {s['description'].split('. ')[0].strip()}.")
+    off = sorted({{"google": "Gmail, Google Calendar and Drive", "github": "GitHub", "notion": "Notion"}[v]
+                  for k, v in CONNECTED_READS.items() if not (settings.ONLINE and connectors.connected(v))})
+    if off:
+        lines.append(f"(Not available now: {', '.join(off)}"
+                     f"{' — answers from the internet are off' if not settings.ONLINE else ' — not connected'}. "
+                     "If the request needs one, reply with a question saying so.)")
     lines.append("- compose(instruction: string): the model writes text (a brief, report, plan, summary) from ONLY the "
                  "results of the steps in its depends_on. It can't read anything itself.")
     lines.append("- daily_plan(): today's plan from the user's to-dos and reminders.")
     return "\n".join(lines)
 
 
+def docs_in(folder, most=12):
+    """Names of the documents at the top of a saved project's folder (not private ones), so a plan can read them."""
+    try:
+        names = sorted(e.name for e in os.scandir(folder) if e.is_file() and Path(e.name).suffix.lower() in
+                       (".md", ".txt", ".docx", ".pdf", ".rtf", ".odt") and not indexer.private(e.path))
+    except OSError:
+        return []
+    return names[:most]
+
+
 def planner_prompt(request):
     import datetime
     import today
-    projects = "; ".join(f"{p['name']} = {p['path']}" for p in today.projects()) or "none saved"
+    projects = "; ".join(f"{p['name']} = {p['path']} (documents: {', '.join(docs_in(p['path'])) or 'none'})"
+                         for p in today.projects()) or "none saved"
     return (
         f"You plan steps for LuckyLook, a private assistant on the user's Windows PC. Now: "
         f"{datetime.datetime.now():%A %d %B %Y, %H:%M}. Saved projects: {projects}. Default folder for new documents: "
@@ -236,7 +282,8 @@ def planner_prompt(request):
         f"Rules: at most {MAX_STEPS} steps, as few as do the job; read what's needed, then compose, then (only if the user "
         "wants a document) write_file with text {\"output_ref\": \"<compose id>\"} to a NEW file with a clear name "
         f"(.md, .docx or .pdf; Word or PDF only if asked) in {out_dir()}, a saved project's folder, or a folder the user "
-        "named. Full Windows paths only. Use only arguments listed. If the request is ambiguous in a way that changes "
+        "named. Full Windows paths only. Use only arguments listed. find_files and list_dir give only names: to use what "
+        "a file says, read_file it by its full path (a saved project's files are in its folder). If the request is ambiguous in a way that changes "
         "what to read or write (which project, which person, which folder), reply instead with "
         "{\"schema_version\": 1, \"goal\": \"...\", \"questions\": [\"<one short question>\"]}. If a needed service "
         "isn't in the tool list, say so in a question rather than guessing.\n\nThe user's request: " + request)

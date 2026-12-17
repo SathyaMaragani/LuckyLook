@@ -1950,6 +1950,14 @@ connectors.call, connectors.google_token, connectors.GOOGLE_TOKEN = real_call, r
 for k, v in real_creds.items():
     setattr(settings, k, v) if v is not None else delattr(settings, k)
 
+# a bare file name for an action would land in LuckyLook's own folder, unseen on the card: refused before the card
+cards_before, permissions.CONFIRM = permissions.CONFIRM, lambda text: (_ for _ in ()).throw(AssertionError("asked"))
+for name, args in (("write_file", {"path": "brief.docx", "text": "x"}), ("create_folder", {"path": "Taxes"}),
+                   ("move_item", {"path": str(wtmp), "to": "elsewhere"})):
+    out = execution.run_tool(name, args)
+    assert out.status == "error" and "full path" in out, (name, out)
+permissions.CONFIRM = cards_before
+
 # v2.1 generated plans: the validator (pure, no model): every adversarial case refused before anything runs
 import plans
 plans.OUT_DIR = wtmp / "LuckyLook out"
@@ -1997,8 +2005,14 @@ bad(plan_of(("a", "list_tasks", {}, [], )) | {"steps": [{"id": "a", "tool": "lis
 assert plans.validate({"schema_version": 1, "goal": "x", "questions": ["Which of the two meetings?"]}, "x")[0] == []
 folder_named = wtmp / "Reports"
 folder_named.mkdir(exist_ok=True)
-assert plans.validate(plan_of(("w", "write_file", {"path": str(folder_named / "week.md"), "text": "x"}, [])),
+assert plans.validate(plan_of(("t", "list_tasks", {}, []), ("c", "compose", {"instruction": "x"}, ["t"]),
+                              ("w", "write_file", {"path": str(folder_named / "week.md"), "text": {"output_ref": "c"}}, ["c"])),
                       f"write my weekly report in {folder_named}")[0] == []  # a folder the request names
+bad(plan_of(("t", "list_tasks", {}, []), ("w", "write_file", {"path": brief_path, "text": "# Notes, made up before reading"}, ["t"])),
+    "the text written from what was read")
+(folder_named / "plan.md").write_text("x")
+assert plans.docs_in(str(folder_named)) == ["plan.md"]
+bad(plan_of(("m", "gmail", {}, []), ("c", "compose", {"instruction": "x"}, ["m"])), "include a calendar step", goal="brief for my meeting")
 settings.ONLINE = False
 bad(good, "answers from the internet are off")
 settings.ONLINE = True
@@ -2006,6 +2020,17 @@ connectors.connected = lambda service: service != "google"
 bad(good, "calendar isn't connected")
 connectors.connected = real_connected
 assert plans.load('```json\n{"schema_version": 1}\n```') == {"schema_version": 1}
+errs, fixed = plans.validate(plan_of(("t", "list_tasks", {}, []), ("c", "compose", {"instruction": "x"}, ["t"]),
+                                     ("w", "write_file", {"path": brief_path, "text": '{"output_ref": "c"}'}, ["c"])), "x")
+assert errs == [] and fixed["steps"][2]["args"]["text"] == {"output_ref": "c"}, errs  # a reference written as a string is still one
+bad(plan_of(("t", "list_tasks", {}, []), ("c", "compose", {"instruction": "x"}, ["t"]),
+            ("w", "write_file", {"path": brief_path, "text": '{"output_ref": "zz"}'}, ["c"])), "can't be a reference")
+bad(plan_of(("r", "read_file", {"path": str(plans.OUT_DIR)}, []), ("c", "compose", {"instruction": "x"}, ["r"])), "it's a folder")
+bad(plan_of(("r", "read_file", {"path": str(plans.OUT_DIR / "nope.md")}, []), ("c", "compose", {"instruction": "x"}, ["r"])), "isn't a file")
+bad(plan_of(("l", "list_dir", {"path": str(plans.OUT_DIR / "nope")}, []), ("c", "compose", {"instruction": "x"}, ["l"])), "no folder")
+bad(plan_of(("t", "list_tasks", {}, [])), "the last step must be compose")
+bad(plan_of(("t", "list_tasks", {}, []), ("c", "compose", {"instruction": "x"}, ["t"])), "end with write_file", goal="save my to-dos as a note")
+assert plans.validate(plan_of(("t", "list_tasks", {}, []), ("c", "compose", {"instruction": "x"}, ["t"])), "brief me on my tasks")[0] == []
 
 # v2.1 generated plans, end to end with a stand-in planner and model and fake connected services: what's read never
 # changes the plan, the plan is approved on one card, each write on its own card with the full text, checked on disk
@@ -2046,7 +2071,9 @@ assert plans.make_and_run("plan my week") == "Okay, I didn't run it." and not co
 # a refused plan is retried once, told why; refused twice: nothing runs
 permissions.CONFIRM = lambda text: cards.append(text) or True
 cards.clear(); planned.clear()
-planner_says(json.dumps(plan_of(("x", "run_command", {"command": "del *"}, []))), json.dumps(plan_of(("todo", "list_tasks", {}, []))))
+planner_says(json.dumps(plan_of(("x", "run_command", {"command": "del *"}, []))),
+             json.dumps(plan_of(("todo", "list_tasks", {}, []), ("say", "compose", {"instruction": "list them"}, ["todo"]))))
+compose_says("- pay rent")
 said = plans.make_and_run("what's on my list")
 assert len(planned) == 2 and "can't use 'run_command'" in planned[1][1][1][0] and workflows.workflow(workflows.latest())["status"] == "succeeded"
 cards.clear(); planned.clear()
@@ -2064,6 +2091,9 @@ compose_says("QUESTION: Which of the two client meetings, Monday or Tuesday?")
 said = plans.make_and_run("brief for my client meeting")
 assert "Which of the two client meetings" in said and not ask_md.exists() and len(cards) == 1, said
 assert workflows.steps(workflows.latest())[2]["status"] == "skipped" and workflows.workflow(workflows.latest())["status"] == "failed"
+assert workflows.which_event("brief for my client meeting", [("calendar {}", "- 2026-12-21 11:00 Client meeting (A)\n- 2026-12-22 11:00 Client meeting (B)")]) \
+    == "Which client meeting: 2026-12-21 11:00 Client meeting (A) or 2026-12-22 11:00 Client meeting (B)?"
+assert workflows.which_event("brief for my Acme meeting", [("calendar {}", "- 10:00 Acme meeting\n- 15:00 Dentist")]) == ""
 # the file appeared while the plan ran (after it was approved): checked again as it'll really run, so not overwritten
 race_md = plans.OUT_DIR / "Race.md"
 planner_says(json.dumps(plan_of(("todo", "list_tasks", {}, []), ("draft", "compose", {"instruction": "x"}, ["todo"]),
@@ -2089,6 +2119,11 @@ said = plans.make_and_run("x", on_result=lambda n, out: stop.set() if n == "list
 wid = workflows.latest()
 assert workflows.workflow(wid)["status"] == "cancelled" and not resume_md.exists(), said
 assert router.route("resume the workflow", []) == ("workflow", {"template": "resume"}, None)
+for q in ("Prepare a brief for my Acme meeting tomorrow as a Word document", "Go through my emails and write a digest note",
+          "Write a weekly report for the Apollo project from my GitHub issues"):
+    assert router.route(q, [])[0] == "make_plan", q
+for q in ("plan my day", "what's on my calendar tomorrow?", "write a poem about rain", "make a note that milk is out"):
+    assert (router.route(q, []) or ("",))[0] != "make_plan", q
 cards.clear()
 permissions.CONFIRM = lambda text: cards.append(text) and False
 assert router.run(("workflow", {"template": "resume"}, None)) == "Okay, I left it." and cards[0].startswith("carry on with the plan")

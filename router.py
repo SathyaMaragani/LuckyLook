@@ -43,6 +43,12 @@ def start_apps():
     return {n.lower(): n for n in _apps[1]}
 
 
+PLAN_VERB = re.compile(r"(please )?(prepare|write|make|create|draft|put together|compile|summari[sz]e|go through|turn)\b")
+PLAN_THING = re.compile(r"\b(brief|briefing|report|plan|digest|note|summary|document|doc|checklist)\b")
+PLAN_SOURCE = re.compile(r"\b(meetings?|e-?mails?|inbox|calendar|github|issues|drive|notion|to-?dos|tasks|files?|folder|"
+                         r"project|week|save[ds]?|word|pdf|markdown)\b")
+
+
 def folder(name):
     """Where Windows really keeps the user's Desktop, Documents, Downloads... (they can be moved to another drive)."""
     try:
@@ -175,6 +181,8 @@ def route(question, history=()):
         return "workflow", {"template": "resume"}, None
     if re.fullmatch(r"(show |what'?s |what is )?(the |my )?(last )?workflow('?s)?( status)?", q):
         return "workflow", {"template": "status"}, None
+    if PLAN_VERB.match(q) and PLAN_THING.search(q) and PLAN_SOURCE.search(q):  # a document from several sources: planned
+        return "make_plan", {"request": question.strip()}, None  # (the 9B model, offered make_plan, rarely picks it)
 
     if re.fullmatch(r"(how much )?(free |disk |storage )*space( do i have| is there| is left| left| free)*"
                     r"( on (my |the )?(pc|computer|laptop|drives?|disks?))?|(show |check )?(my )?(disk|storage) space", q):
@@ -223,6 +231,9 @@ def run(hit, on_tool=lambda n, a: None, on_result=lambda n, out: None, say=lambd
     if name == "today":  # the user's own words: a briefing, or a project record (no Allow needed, nothing on disk changes)
         return {"briefing": lambda: today.briefing(), "add": lambda: today.add_project(args["name"], args["path"]),
                 "remove": lambda: today.remove_project(args["name"])}[args["do"]]()
+    if name == "make_plan":  # each of its steps goes through execution.run_tool, after the plan is approved
+        on_tool(name, args)
+        return plans.make_and_run(args["request"], say, on_tool, on_result, stop)
     if name == "workflow":  # each of its steps goes through execution.run_tool
         wid = workflows.latest(unfinished=args["template"] == "resume")
         if args["template"] == "status":

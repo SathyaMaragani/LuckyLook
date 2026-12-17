@@ -16,6 +16,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(HERE))
 import agent  # noqa: E402
+import plans  # noqa: E402
 import registry  # noqa: E402
 import settings  # noqa: E402
 import tool_select  # noqa: E402
@@ -104,12 +105,12 @@ def model():
         right, more, tokens, evals, totals = 0, 0, [], [], []
         for q, want in CASES:
             t = time.perf_counter()
-            tools = registry.SCHEMAS if label == "all" else tool_select.pick(q)
+            tools = (registry.SCHEMAS if label == "all" else tool_select.pick(q)) + [plans.SCHEMA]  # (as agent.ask sends)
             pick_s = time.perf_counter() - t
             name, n, ev, total = first_choice(q, tools)
             if name == "more_tools":  # the fallback: everything, as LuckyLook would do
                 more += 1
-                name, n2, ev2, total2 = first_choice(q, registry.SCHEMAS)
+                name, n2, ev2, total2 = first_choice(q, registry.SCHEMAS + [plans.SCHEMA])
                 n, ev, total = n + n2, ev + ev2, total + total2
             right += (name in want) if want else name is None
             tokens.append(n)

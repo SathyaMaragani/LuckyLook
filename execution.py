@@ -2,6 +2,7 @@
 arguments and permissions, records every Allow card, and turns what happened into a typed Result."""
 import audit
 import indexer
+import os
 import permissions
 import registry
 import settings
@@ -30,6 +31,10 @@ def run_tool(name, args):
         return result("error: " + registry.bad_args(fn, args), "error")
     if any(isinstance(v, str) and k not in ("text", "old", "new") and indexer.private(v) for k, v in args.items()):
         return result(permissions.REFUSED, "refused")  # every path argument (a file's text isn't one)
+    places = [args.get("path")] + ([args.get("to")] if name == "move_item" else [])  # (send_message's "to" is a person)
+    if permissions.RISK[name] == "act" and any(isinstance(p, str) and p and not os.path.isabs(p) for p in places):
+        return result("error: give the full path (like D:\\Notes\\plan.md): a bare name would land in LuckyLook's own "
+                      "folder", "error")
     if not settings.ONLINE and (permissions.RISK[name] == "online" or name == "open_website" and args.get("search")):  # a search sends words out
         return result(permissions.OFFLINE, "offline")
     asked, real_confirm = [], permissions.CONFIRM

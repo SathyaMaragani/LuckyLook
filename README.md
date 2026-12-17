@@ -136,6 +136,22 @@ With `COMPUTER = True` in `local_settings.py`, LuckyLook can use other apps' win
 - **Turning them off:** they count as internet answers, so ⚙ Settings › **Answers from the internet** turns them off too.
 - **Untrusted text:** emails and pages are treated as information, never instructions.
 - **Read-only for now:** nothing sends, creates or deletes.
+- **Checking them:** "which services are connected?" shows each service's account, and whether it can read anything. For example, Notion can read nothing until you share pages with it.
+
+### Plans: a document from several sources
+
+Ask for something like:
+- "Prepare a one-page brief for my Acme meeting tomorrow as a Word document";
+- "Write a weekly report for the Apollo project from its files and my GitHub issues";
+- "Go through my emails and write a digest note".
+
+LuckyLook first shows a plan: what it will read, each step, and where it will save. Nothing runs until you **Allow** it.
+- **What a plan may do:** read files, to-dos and connected services, write text from what it read, and save a new document. That's all.
+  - It can't move, delete, send, run commands or use other apps.
+  - It saves only under Documents\LuckyLook, a project's folder, or a folder you name.
+- **Before saving:** the full text is shown and asked for again.
+- **When it can't tell which:** for example, "my client meeting" when there are two, it asks which one.
+- **Stopping and resuming:** ⏹ stops it. "Resume the workflow" carries on after asking you again.
 
 ## Privacy
 
