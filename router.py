@@ -141,6 +141,9 @@ def route(question, history=()):
         if at and len(text) >= 2:
             return "remind_me", {"at": at, "text": text[0].upper() + text[1:]}, f"I'll remind you at {at[11:]}."
 
+    if re.fullmatch(r"(save|keep|write down) (my |the )?(daily |morning )?briefing( to a file| as a file)?", q) and folder("documents").is_dir():
+        path = folder("documents") / "LuckyLook" / f"Daily briefing {datetime.date.today()}.md"
+        return "write_file", {"path": str(path), "text": today.briefing() + "\n"}, f"Saved the briefing to {path}."
     if re.fullmatch(r"((give me |show me )?(my |the |a )?(daily|morning) briefing|brief me on (my |the )?day|what'?s on (for )?today)", q):
         return "today", {"do": "briefing"}, None
     m = re.fullmatch(r"(?i)(add|track|save) (a |the )?project (called |named )?(.+?) (at|in) ([a-z]:\\[^?!*\"<>|]*?)[.!]*", question.strip())

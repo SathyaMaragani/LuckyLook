@@ -493,6 +493,7 @@ class Lucky:
         settings.ONLINE = self.prefs.get("online", settings.ONLINE)
         settings.MEMORY = self.prefs.get("memory", settings.MEMORY)
         today.SUGGEST = self.prefs.get("suggest", True)
+        settings.QUIET = self.prefs.get("quiet", settings.QUIET)
         modes.start(self.prefs.get("mode", settings.MODE))
         self.mic_error = ""  # why "Hey Lucky" couldn't start, for the Settings page
         self.widget_on = self.prefs.get("tab", self.widget_on)
@@ -688,6 +689,9 @@ class Lucky:
                 due = tasks.next_due()
                 if due:
                     wait = due - time.time() + 0.5
+                quiet = tasks.quiet_until(time.time())
+                if quiet:  # (the next due may be in the past: held until the quiet hours end)
+                    wait = quiet - time.time() + 0.5
             except Exception as e:  # e.g. the store locked a moment: try again later
                 print(f"reminders: {e!r}", flush=True)
             # ponytail: also every REMIND_CHECK s, for PCs that sleep without Windows saying so (Modern Standby)
@@ -1121,7 +1125,7 @@ class Api:
                 "hotkey": HOTKEY, "model": settings.MODEL, "telegram": linked, "telegram_name": name,
                 "online": settings.ONLINE, "mic_error": self._l.mic_error, "mode": modes.CHOSEN, "mode_now": modes.CURRENT,
                 "memory": settings.MEMORY, "memories": memory.listing(), "legacy": memory.import_preview(),
-                "suggest": today.SUGGEST, "briefing": today.briefing_time()}
+                "suggest": today.SUGGEST, "briefing": today.briefing_time(), "quiet": settings.QUIET}
 
     def set(self, name, value):
         """Changes one setting from the Settings page; returns them all again."""
@@ -1141,6 +1145,9 @@ class Api:
             p["online"] = settings.ONLINE = bool(value)
         elif name == "memory":
             p["memory"] = settings.MEMORY = bool(value)
+        elif name == "quiet" and (value == "" or re.fullmatch(r"\d{2}:\d{2}-\d{2}:\d{2}", str(value))):
+            p["quiet"] = settings.QUIET = value
+            events.publish("reminder_set")  # (the reminder loop works out its wait again)
         elif name == "suggest":
             p["suggest"] = today.SUGGEST = bool(value)
             self._l.today_at = 0

@@ -66,6 +66,7 @@ PRIVATE_WINDOWS = []
 EDGE_PROFILE = "Default"
 RUN_SECONDS = 120  # run_command stops a command after this long
 REMINDERS = HERE / "reminders.json"
+QUIET = ""  # "22:00-07:00": LuckyLook's notifications wait until it ends (Settings › Today); "" = never quiet
 ONLINE = True  # answers from the internet (weather, web_search, read_webpage, YouTube lookups); ⚙ Settings switches it
 MEMORY = True  # saved memories: remembered and recalled (Settings › Memory switches it off)
 MEMORY_DB = HERE / "memory" / "memory.db"  # its folder is readable by this Windows account only

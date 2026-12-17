@@ -1398,6 +1398,27 @@ assert "**Apollo, the last 7 days:**" in said and "spec.md" in said and "write t
 assert [s["tool"] for s in workflows.steps(workflows.latest())] == ["find_files", "changes"]
 assert workflows.workflow(workflows.latest())["status"] == "succeeded" and router.route("what changed in the world", []) is None
 assert "Removed the project Apollo" in router.run(router.route("remove project Apollo", [])) and proj.is_dir()
+# v2.3: quiet hours hold LuckyLook's notifications until they end, then show once, late; "save my briefing" asks first
+def at_clock(h, m=0, day=0):
+    return (datetime.datetime(2027, 2, 1, h, m) + datetime.timedelta(days=day)).timestamp()
+settings.QUIET = "22:00-07:00"
+assert tasks.quiet_until(at_clock(23)) == at_clock(7, day=1) and tasks.quiet_until(at_clock(3)) == at_clock(7)
+assert tasks.quiet_until(at_clock(12)) is None and tasks.quiet_until(at_clock(7)) is None
+qid = tasks.add_job("take the bins out", "2027-02-01 23:30")
+assert tasks.tick(at_clock(23, 30), lambda t: None) == []  # held (anything due)
+assert "take the bins out (was due 2027-02-01 23:30)" in tasks.tick(at_clock(7, 0, day=1), lambda t: None)
+settings.QUIET = "09:00-17:00"  # same-day quiet hours
+assert tasks.quiet_until(at_clock(10)) == at_clock(17) and tasks.quiet_until(at_clock(18)) is None
+settings.QUIET = ""
+assert tasks.quiet_until(at_clock(23)) is None
+hit = router.route("save my daily briefing", [])
+assert hit[0] == "write_file" and hit[1]["path"].endswith(f"Daily briefing {datetime.date.today()}.md") and "To-dos:" in hit[1]["text"]
+saved_to, hit[1]["path"] = hit[1]["path"], str(wtmp / "briefing.md")  # (written into the test folder, not Documents)
+permissions.CONFIRM = lambda text: False
+assert router.run(hit) == "Okay, I didn't." and not (wtmp / "briefing.md").exists()
+permissions.CONFIRM = allow
+router.run(hit)
+assert (wtmp / "briefing.md").read_text(encoding="utf-8").startswith("**")
 settings.AUDIT = real_audit
 permissions.CONFIRM, indexer.DB = real_confirm, real_db
 urllib.request.urlopen = real_urlopen

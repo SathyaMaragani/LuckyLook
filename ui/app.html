@@ -47,6 +47,9 @@
           <div class="opt"><span><b>Daily briefing</b><small>A notification each day with what's due, from your list, reminders and projects on this PC. Say “daily briefing” any time for the full one.</small></span><select id="briefing-pick">
             <option value="">Off</option><option>07:00</option><option>08:00</option><option>09:00</option><option>10:00</option><option>12:00</option><option>18:00</option>
           </select></div>
+          <div class="opt"><span><b>Quiet hours</b><small>LuckyLook's reminders and briefing wait until they end, then show once, saying when they were due. Windows' own settings aren't touched.</small></span><select id="quiet-pick">
+            <option value="">Off</option><option value="21:00-06:00">21:00–06:00</option><option value="22:00-07:00">22:00–07:00</option><option value="23:00-08:00">23:00–08:00</option><option value="00:00-07:00">00:00–07:00</option>
+          </select></div>
           <label class="opt"><span><b>Suggestions</b><small>Hints in the Today panel and the briefing, like an overdue to-do or a workflow to resume.</small></span><input type="checkbox" class="switch" data-set="suggest"></label>
         </section>
         <section class="card">
@@ -222,6 +225,7 @@ function fill(s) {
   $("#model-now").textContent = s.model + " · after changing settings by hand, restart";
   $("#mode-pick").value = s.mode;
   $("#briefing-pick").value = s.briefing || "";
+  $("#quiet-pick").value = s.quiet || "";
   $("#mode-help").textContent = (MODE_HELP[s.mode] || "") + (s.mode === "auto" ? " Now: " + s.mode_now[0].toUpperCase() + s.mode_now.slice(1) + "." : "");
   const list = $("#mem-list");
   list.innerHTML = "";
@@ -255,6 +259,7 @@ document.querySelectorAll("[data-set]").forEach((box) => (box.onchange = () => a
 $("#voice-pick").onchange = (e) => api().set("voice", e.target.value).then(fill);
 $("#mode-pick").onchange = (e) => api().set("mode", e.target.value).then(fill);
 $("#briefing-pick").onchange = (e) => api().set("briefing", e.target.value).then(fill);
+$("#quiet-pick").onchange = (e) => api().set("quiet", e.target.value).then(fill);
 document.querySelectorAll("[data-do]").forEach((b) => (b.onclick = () => {
   api().do(b.dataset.do);
   if (b.dataset.do === "telegram") LL.toast("A window opened: follow its steps, then come back here.");

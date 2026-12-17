@@ -37,3 +37,42 @@ These follow the roadmap at the end of [the v1.9 spec](LuckyLook_v1.9_Agent_Impl
 
 - **Computer use** (UI Automation, the browser's page structure). Acting in other programs' windows is exactly what LuckyLook avoids: no simulated keys into unknown windows. A version limited to LuckyLook's own windows would do nothing useful.
 - **Workflows the model plans:** templates only so far. A model's plan would have to pass the same `workflows.TOOLS` check and Allow cards.
+
+## v2.3: proactive assistant, notifications, documents, voice
+
+### Built: quiet hours for LuckyLook's own notifications
+
+- **Settings › Today › Quiet hours:** Off (the default), or a range such as 22:00–07:00. A range can cross midnight.
+- **What happens:**
+  - nothing is shown in quiet hours;
+  - what came due then shows once when they end, saying when it was due;
+  - a job whose missed setting is "skip" (the daily briefing) is skipped instead;
+  - the reminder loop sleeps until the quiet hours end instead of spinning on a reminder that's already due.
+- **Windows' own notification settings (Focus, Do Not Disturb) aren't read or changed.**
+- **Tested on a fake clock:** held at 23:30 and shown at 07:00 the next day, quiet hours inside one day, and off.
+
+### Built: "save my daily briefing"
+
+- Writes the daily briefing to `Documents\LuckyLook\Daily briefing <date>.md` through `write_file`, so it asks Allow first and shows the text.
+- **Tested:** denied writes nothing; allowed writes the file. The test writes into a temp folder.
+
+### Already in place from v1.9 (the proactive part)
+
+- the daily briefing notification, optional;
+- suggestions in the Today panel and the briefing, which can be switched off;
+- the project briefing document from the "brief me on" workflow.
+
+### Not built
+
+- **Natural voice:** it needs a new voice model downloaded, which needs the owner's approval. The current Piper voices stay.
+- **Documents in Word or PDF format:** no Word or PDF library is installed, and adding one is a new dependency. Briefings and plans are Markdown, which Word and most editors open.
+- **Managing other programs' notifications:** that would mean reading or changing Windows settings. Only LuckyLook's own notifications are managed.
+
+## Where this leaves the roadmap
+
+| Item | Status |
+|---|---|
+| v2.0 native migration | Decided: keep the existing host (measured; the prototype is a reference) |
+| v2.1 connected services | Blocked: the owner's accounts and authorization |
+| v2.2 more workflows, project context | "What changed in <project>" built; computer use deliberately not built |
+| v2.3 proactive, notifications, documents | Quiet hours and saving the briefing built; natural voice blocked (model download) |

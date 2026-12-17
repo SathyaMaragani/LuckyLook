@@ -166,10 +166,26 @@ def day_of(first_at):
     return int(first_at[8:10]) if first_at else None
 
 
+def quiet_until(now):
+    """In the user's quiet hours (settings.QUIET, "HH:MM-HH:MM", may cross midnight): when they end; otherwise None."""
+    if not settings.QUIET:
+        return None
+    t = datetime.datetime.fromtimestamp(now)
+    start, end = (t.replace(hour=int(x[:2]), minute=int(x[3:5]), second=0, microsecond=0) for x in settings.QUIET.split("-"))
+    if start <= end:
+        return end.timestamp() if start <= t < end else None
+    if t >= start:
+        return (end + datetime.timedelta(days=1)).timestamp()
+    return end.timestamp() if t < end else None
+
+
 def tick(now, notify):
     """Shows every due job (notify(text) raises if it couldn't), records each outcome. Returns the texts shown.
-    Never asks the model, and runs no kind but "notify"."""
+    Never asks the model, and runs no kind but "notify". In quiet hours nothing is shown: what comes due then shows
+    once they end, saying when it was due (or is skipped, if it's a missed = "skip" one, like the daily briefing)."""
     recover(now)
+    if quiet_until(now):
+        return []
     shown = []
     with closing(connect()) as con:
         due = con.execute("select id from jobs where status in ('pending', 'due') and due_utc <= ? order by due_utc",
