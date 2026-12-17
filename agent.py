@@ -14,6 +14,7 @@ import urllib.request
 import execution
 import memory
 import permissions
+import plans
 import events
 import modes
 import router
@@ -106,7 +107,7 @@ def ask(question, history=(), on_text=lambda s: print(s, end="", flush=True), on
             recalled = ""
         messages = [{"role": "system", "content": system}, *history, {"role": "user", "content": question + recalled}]
         content, retried, acted, nudged = "", False, False, False
-        tools = tool_select.pick(question) if settings.TOOL_SELECT else registry.SCHEMAS  # (kept for every step)
+        tools = (tool_select.pick(question) if settings.TOOL_SELECT else registry.SCHEMAS) + [plans.SCHEMA]  # (kept for every step)
         for _ in range(settings.MAX_STEPS):
             body = json.dumps({"model": settings.MODEL, "messages": messages, "tools": tools, "think": settings.THINK,
                                "options": {"num_ctx": settings.NUM_CTX}, **modes.keep_alive()}).encode()
@@ -151,7 +152,7 @@ def ask(question, history=(), on_text=lambda s: print(s, end="", flush=True), on
             for call in calls:
                 fn = call["function"]
                 if fn["name"] == "more_tools":  # none of the picked tools fit: from now on, all of them
-                    tools = registry.SCHEMAS
+                    tools = registry.SCHEMAS + [plans.SCHEMA]
                     messages.append({"role": "tool", "tool_name": "more_tools",
                                      "content": "All tools are available now: call the one that fits."})
                     continue
@@ -160,6 +161,12 @@ def ask(question, history=(), on_text=lambda s: print(s, end="", flush=True), on
                     args = json.loads(args or "{}")
                 if stop and stop.is_set():
                     raise Stopped()
+                if fn["name"] == "make_plan":  # not a tool: a plan of tools, each step through run_tool (plans.py)
+                    on_tool("make_plan", args)
+                    said = plans.make_and_run(str(args.get("request") or question), say=on_text, on_tool=on_tool,
+                                              on_result=on_result, stop=stop)
+                    on_text(said)
+                    return said  # the plan's outcome is the answer: the model doesn't get to retell it
                 on_tool(fn["name"], args)
                 out = execution.run_tool(fn["name"], args)
                 on_result(fn["name"], out)

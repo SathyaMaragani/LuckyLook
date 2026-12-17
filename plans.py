@@ -56,8 +56,9 @@ def allowed_folders(goal):
     return [os.path.normcase(os.path.abspath(p.rstrip(" .,;"))) for p in places]
 
 
-def validate(plan, goal):
-    """(errors, plan with limits clamped). Errors empty: every step may run as written."""
+def validate(plan, goal, ran=()):
+    """(errors, plan with limits clamped). Errors empty: every step may run as written. ran: ids of steps already
+    done (on resume, or checking a later step): their files may exist now."""
     errs = []
     if not isinstance(plan, dict):
         return ["the plan isn't a JSON object"], None
@@ -152,7 +153,7 @@ def validate(plan, goal):
                 elif not any(parent == f or parent.startswith(f + os.sep) for f in folders):
                     errs.append(f"{where}: a plan may write only under Documents\\LuckyLook, a project's folder or a "
                                 "folder the request names")
-                elif os.path.exists(path):
+                elif os.path.exists(path) and sid not in ran:
                     errs.append(f"{where}: {path} already exists (a plan only writes new files)")
             text = args.get("text")
             if not is_ref(text) and (not isinstance(text, str) or len(text) > 20000):
@@ -194,3 +195,134 @@ def load(text):
     text = text.strip()
     text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text)
     return json.loads(text)
+
+
+# --- making a plan with the model, getting it approved, running it ---
+
+STEP_SCHEMA = {"type": "object", "required": ["id", "tool", "args", "depends_on"], "additionalProperties": False,
+               "properties": {"id": {"type": "string"}, "tool": {"type": "string"}, "args": {"type": "object"},
+                              "depends_on": {"type": "array", "items": {"type": "string"}}}}
+FORMAT = {"type": "object", "required": ["schema_version", "goal"], "properties": {
+    "schema_version": {"type": "integer"}, "goal": {"type": "string"},
+    "steps": {"type": "array", "items": STEP_SCHEMA}, "questions": {"type": "array", "items": {"type": "string"}}}}
+NO_PLAN = "I couldn't make a safe plan for that"
+
+
+def tool_notes():
+    """What the planner is told about each tool it may use (from the tools' own descriptions)."""
+    lines = []
+    for name in sorted(READS | ACTS):
+        if name in CONNECTED_READS and not (settings.ONLINE and connectors.connected(CONNECTED_READS[name])):
+            continue  # not connected or offline: not offered
+        s = registry.schema(registry.FUNCS[name])["function"]
+        args = ", ".join(f"{k}: {v['type']}" for k, v in s["parameters"]["properties"].items())
+        lines.append(f"- {name}({args}): {s['description'].split('. ')[0].strip()}.")
+    lines.append("- compose(instruction: string): the model writes text (a brief, report, plan, summary) from ONLY the "
+                 "results of the steps in its depends_on. It can't read anything itself.")
+    lines.append("- daily_plan(): today's plan from the user's to-dos and reminders.")
+    return "\n".join(lines)
+
+
+def planner_prompt(request):
+    import datetime
+    import today
+    projects = "; ".join(f"{p['name']} = {p['path']}" for p in today.projects()) or "none saved"
+    return (
+        f"You plan steps for LuckyLook, a private assistant on the user's Windows PC. Now: "
+        f"{datetime.datetime.now():%A %d %B %Y, %H:%M}. Saved projects: {projects}. Default folder for new documents: "
+        f"{out_dir()}.\n\nTools a plan may use (nothing else exists for a plan):\n{tool_notes()}\n\n"
+        "Reply with JSON only: {\"schema_version\": 1, \"goal\": \"<one sentence>\", \"steps\": [{\"id\": \"<a-z0-9_>\", "
+        "\"tool\": \"<tool>\", \"args\": {...}, \"depends_on\": [\"<earlier ids>\"]}]}.\n"
+        f"Rules: at most {MAX_STEPS} steps, as few as do the job; read what's needed, then compose, then (only if the user "
+        "wants a document) write_file with text {\"output_ref\": \"<compose id>\"} to a NEW file with a clear name "
+        f"(.md, .docx or .pdf; Word or PDF only if asked) in {out_dir()}, a saved project's folder, or a folder the user "
+        "named. Full Windows paths only. Use only arguments listed. If the request is ambiguous in a way that changes "
+        "what to read or write (which project, which person, which folder), reply instead with "
+        "{\"schema_version\": 1, \"goal\": \"...\", \"questions\": [\"<one short question>\"]}. If a needed service "
+        "isn't in the tool list, say so in a question rather than guessing.\n\nThe user's request: " + request)
+
+
+def plan_with_model(request, problems=None):
+    """The model's plan as a dict (one call; problems: the checker's complaints about its last try)."""
+    import urllib.request
+    import modes
+    msgs = [{"role": "user", "content": planner_prompt(request)}]
+    if problems:
+        msgs += [{"role": "assistant", "content": problems[0]},
+                 {"role": "user", "content": "That plan was refused: " + "; ".join(problems[1]) + ". Reply with a corrected plan."}]
+    body = {"model": settings.MODEL, "messages": msgs, "stream": False, "think": False, "format": FORMAT,
+            "options": {"num_ctx": settings.NUM_CTX, "temperature": 0}, **modes.keep_alive()}
+    req = urllib.request.Request(settings.OLLAMA, json.dumps(body).encode(), {"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=300) as r:
+        return json.load(r)["message"]["content"]
+
+
+PLANNER = plan_with_model  # (swapped in the self-check: no model there)
+
+
+def propose(request):
+    """(plan, None) for a valid plan, ({"questions": [...]}, None) to ask first, or (None, why not)."""
+    problems, text = None, ""
+    for _ in range(2):  # one try, and one retry told what was wrong
+        text = PLANNER(request, problems)
+        try:
+            plan = load(text) if isinstance(text, str) else text
+        except ValueError:
+            problems = (str(text)[:4000], ["it wasn't valid JSON"])
+            continue
+        errs, fixed = validate(plan, request)
+        if not errs:
+            return fixed, None
+        problems = (str(text)[:4000], errs)
+    return None, "; ".join(problems[1])[:600]
+
+
+def make_and_run(request, say=lambda s: None, on_tool=lambda n, a: None, on_result=lambda n, out: None, stop=None):
+    """Plans the request, shows the plan, runs it once the user approves it on one card (each action in it still
+    asks on its own card). Returns what to tell the user."""
+    import audit
+    import permissions
+    import workflows
+    say("Planning…\n\n")
+    plan, why = propose(request)
+    if plan is None:
+        return f"{NO_PLAN}: {why}. Try saying it with the folder, project or account to use."
+    if "questions" in plan:
+        return "Before I plan that: " + " ".join(plan["questions"])
+    shown = describe(plan)
+    say(shown + "\n\n")
+    ok = bool(permissions.CONFIRM("run this plan (each action in it still asks you):\n\n" + shown + "\n"))
+    audit.audit("plan", "allowed" if ok else "denied", [(f"run the plan: {plan['goal']}"[:200], ok)])
+    if not ok:
+        return "Okay, I didn't run it."
+    return workflows.start_plan(plan, request, say, on_tool, on_result, stop)
+
+
+def resume(wid, say=lambda s: None, on_tool=lambda n, a: None, on_result=lambda n, out: None, stop=None):
+    """Carries on with an unfinished plan: checked again as things are now, and approved again (an old approval
+    never carries over)."""
+    import audit
+    import permissions
+    import workflows
+    plan = json.loads(workflows.workflow(wid)["target"])
+    done = workflows.steps(wid)
+    ran = [s["id"] for s, d in zip(plan["steps"], done) if d["status"] == "succeeded"]
+    errs, _ = validate(plan, workflows.wf_goal(wid), ran=ran)
+    if errs:
+        return f"That plan can't carry on as things are now: {'; '.join(errs)[:400]}."
+    left = [f"{n}. {s['tool'].replace('_', ' ')}" for n, (s, d) in enumerate(zip(plan["steps"], done), 1)
+            if d["status"] not in ("succeeded", "skipped")]
+    ok = bool(permissions.CONFIRM(f"carry on with the plan “{plan['goal']}”:\n\n" + "\n".join(left) + "\n"))
+    audit.audit("plan", "allowed" if ok else "denied", [(f"resume the plan: {plan['goal']}"[:200], ok)])
+    if not ok:
+        return "Okay, I left it."
+    return workflows.run(wid, say, on_tool, on_result, stop)
+
+
+SCHEMA = {"type": "function", "function": {
+    "name": "make_plan",
+    "description": ("Plan and carry out a request that needs several steps combining sources into a result: e.g. "
+                    "prepare a brief for a meeting, write a weekly progress report, make a study plan from tasks and "
+                    "notes. LuckyLook works out the steps, shows them, and runs them after the user approves "
+                    "(each action still asks). Not for one-step questions or single actions."),
+    "parameters": {"type": "object", "properties": {"request": {"type": "string"}}, "required": ["request"]}}}

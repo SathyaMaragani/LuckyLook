@@ -15,6 +15,7 @@ from pathlib import Path
 import execution
 import tools_local
 import today
+import plans
 import workflows
 
 APPS_SECONDS = 600  # the Start menu's app list is read again after this long
@@ -227,6 +228,8 @@ def run(hit, on_tool=lambda n, a: None, on_result=lambda n, out: None, say=lambd
         if args["template"] == "status":
             return workflows.timeline(wid) if wid else "No workflows yet."
         if args["template"] == "resume":
+            if wid and workflows.workflow(wid)["template"] == "plan":  # checked and approved again first
+                return plans.resume(wid, say, on_tool, on_result, stop)
             return workflows.run(wid, say, on_tool, on_result, stop) if wid else "There's no unfinished workflow."
         return workflows.start(args["template"], args.get("target", ""), say, on_tool, on_result, stop)
     on_tool(name, args)

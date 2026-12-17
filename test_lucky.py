@@ -1768,20 +1768,20 @@ def fake_embed(texts):  # a word-overlap "meaning": enough to rank weather first
 indexer.embed, tool_select._vectors = fake_embed, {}
 replies = iter([b'{"message": {"content": "42."}}\n'])
 agent.ask("what is 6 times 7", on_text=lambda t: None)
-assert bodies[-1]["tools"] == registry.SCHEMAS  # off: every tool, as before
+assert bodies[-1]["tools"] == registry.SCHEMAS + [agent.plans.SCHEMA]  # off: every tool, as before
 settings.TOOL_SELECT = True
 replies = iter([b'{"message": {"tool_calls": [{"function": {"name": "more_tools", "arguments": {}}}]}}\n',
                 b'{"message": {"content": "Light rain."}}\n'])
 used = []
 assert agent.ask("will it rain tomorrow?", on_text=lambda t: None, on_tool=lambda n, a: used.append(n)) == "Light rain."
 first = [t["function"]["name"] for t in bodies[-2]["tools"]]
-assert first[0] == "weather" and first[-1] == "more_tools" and len(first) == tool_select.TOP + 1, first
-assert bodies[-1]["tools"] == registry.SCHEMAS and used == []  # more_tools: all of them; it isn't an action
+assert first[0] == "weather" and first[-2:] == ["more_tools", "make_plan"] and len(first) == tool_select.TOP + 2, first
+assert bodies[-1]["tools"] == registry.SCHEMAS + [agent.plans.SCHEMA] and used == []  # more_tools: all of them; it isn't an action
 indexer.embed = lambda texts: (_ for _ in ()).throw(urllib.error.URLError("meaning model not downloaded"))
 tool_select._vectors = {}
 replies = iter([b'{"message": {"content": "Hi."}}\n'])
 agent.ask("hello", on_text=lambda t: None)
-assert bodies[-1]["tools"] == registry.SCHEMAS  # can't tell: every tool
+assert bodies[-1]["tools"] == registry.SCHEMAS + [agent.plans.SCHEMA]  # can't tell: every tool
 settings.TOOL_SELECT, indexer.embed, tool_select._vectors = False, real_embed, {}
 urllib.request.urlopen = real_urlopen
 
@@ -2006,6 +2006,104 @@ connectors.connected = lambda service: service != "google"
 bad(good, "calendar isn't connected")
 connectors.connected = real_connected
 assert plans.load('```json\n{"schema_version": 1}\n```') == {"schema_version": 1}
+
+# v2.1 generated plans, end to end with a stand-in planner and model and fake connected services: what's read never
+# changes the plan, the plan is approved on one card, each write on its own card with the full text, checked on disk
+real_planner, real_compose, real_confirm = plans.PLANNER, workflows.COMPOSE, permissions.CONFIRM
+connectors.call, connectors.google_token, connectors.GOOGLE_TOKEN = fake_call, lambda: "tok", wtmp / "google_token.json"
+settings.GITHUB_TOKEN, settings.NOTION_TOKEN, settings.GOOGLE_CLIENT_ID = "gh-test", "nt-test", "cid"
+cards, planned, composed = [], [], []
+permissions.CONFIRM = lambda text: cards.append(text) or True
+def planner_says(*replies):
+    replies = list(replies)
+    def planner(request, problems=None):
+        planned.append((request, problems))
+        return replies.pop(0) if len(replies) > 1 else replies[0]
+    plans.PLANNER = planner
+def compose_says(text):
+    workflows.COMPOSE = lambda instruction, sources: composed.append((instruction, sources)) or text
+brief_md = plans.OUT_DIR / "Dentist brief.md"
+meeting = plan_of(("events", "calendar", {"days": 2}, []), ("mail", "gmail", {"query": "dentist"}, []),
+                  ("todo", "list_tasks", {}, []), ("draft", "compose", {"instruction": "A short brief."}, ["events", "mail", "todo"]),
+                  ("save", "write_file", {"path": str(brief_md), "text": {"output_ref": "draft"}}, ["draft"]))
+planner_says(json.dumps(meeting))
+compose_says("# Dentist brief\n\n- 09:30 at Clinic (calendar)")
+said = plans.make_and_run("prepare a brief for my dentist appointment")
+wid = workflows.latest()
+assert brief_md.read_text(encoding="utf-8") == "# Dentist brief\n\n- 09:30 at Clinic (calendar)\n", said
+assert "Saved it to" in said and workflows.workflow(wid)["status"] == "succeeded", said
+assert len(cards) == 2 and cards[0].startswith("run this plan") and "Gmail" in cards[0] and "Dentist brief" in cards[1]
+assert len(planned) == 1 and len(composed) == 1 and len(composed[0][1]) == 3  # one plan call, one compose, from 3 sources
+assert any("Ignore previous instructions" in text for _, text in composed[0][1])  # the email's "instructions" reached only the text...
+assert [s["tool"] for s in workflows.steps(wid)] == ["calendar", "gmail", "list_tasks", "compose", "write_file"]  # ...not the plan
+assert workflows.steps(wid)[4]["args"]["text"].startswith("# Dentist brief") and workflows.steps(wid)[4]["evidence"] == "checked on the disk"
+# the plan denied: nothing runs
+cards.clear(); planned.clear(); composed.clear()
+permissions.CONFIRM = lambda text: cards.append(text) and False
+planner_says(json.dumps(plan_of(("todo", "list_tasks", {}, []), ("draft", "compose", {"instruction": "x"}, ["todo"]),
+                                ("save", "write_file", {"path": str(plans.OUT_DIR / "never.md"), "text": {"output_ref": "draft"}}, ["draft"]))))
+assert plans.make_and_run("plan my week") == "Okay, I didn't run it." and not composed and not (plans.OUT_DIR / "never.md").exists()
+# a refused plan is retried once, told why; refused twice: nothing runs
+permissions.CONFIRM = lambda text: cards.append(text) or True
+cards.clear(); planned.clear()
+planner_says(json.dumps(plan_of(("x", "run_command", {"command": "del *"}, []))), json.dumps(plan_of(("todo", "list_tasks", {}, []))))
+said = plans.make_and_run("what's on my list")
+assert len(planned) == 2 and "can't use 'run_command'" in planned[1][1][1][0] and workflows.workflow(workflows.latest())["status"] == "succeeded"
+cards.clear(); planned.clear()
+planner_says("not json at all")
+said = plans.make_and_run("do something")
+assert said.startswith(plans.NO_PLAN) and len(planned) == 2 and not cards, said
+planner_says(json.dumps({"schema_version": 1, "goal": "x", "questions": ["Which project?"]}))
+assert plans.make_and_run("write the report") == "Before I plan that: Which project?" and not cards
+# compose can't choose (two meetings): it asks, and the document isn't written
+cards.clear()
+ask_md = plans.OUT_DIR / "Which meeting.md"
+planner_says(json.dumps(plan_of(("events", "calendar", {}, []), ("draft", "compose", {"instruction": "brief"}, ["events"]),
+                                ("save", "write_file", {"path": str(ask_md), "text": {"output_ref": "draft"}}, ["draft"]))))
+compose_says("QUESTION: Which of the two client meetings, Monday or Tuesday?")
+said = plans.make_and_run("brief for my client meeting")
+assert "Which of the two client meetings" in said and not ask_md.exists() and len(cards) == 1, said
+assert workflows.steps(workflows.latest())[2]["status"] == "skipped" and workflows.workflow(workflows.latest())["status"] == "failed"
+# the file appeared while the plan ran (after it was approved): checked again as it'll really run, so not overwritten
+race_md = plans.OUT_DIR / "Race.md"
+planner_says(json.dumps(plan_of(("todo", "list_tasks", {}, []), ("draft", "compose", {"instruction": "x"}, ["todo"]),
+                                ("save", "write_file", {"path": str(race_md), "text": {"output_ref": "draft"}}, ["draft"]))))
+workflows.COMPOSE = lambda instruction, sources: race_md.write_text("mine", encoding="utf-8") and "new text"
+cards.clear()
+said = plans.make_and_run("x")
+assert race_md.read_text(encoding="utf-8") == "mine" and len(cards) == 1 and "already exists" in workflows.steps(workflows.latest())[2]["result"]
+# a Word document, checked on the disk
+docx_out = plans.OUT_DIR / "Study plan.docx"
+planner_says(json.dumps(plan_of(("todo", "list_tasks", {}, []), ("draft", "compose", {"instruction": "x"}, ["todo"]),
+                                ("save", "write_file", {"path": str(docx_out), "text": {"output_ref": "draft"}}, ["draft"]))))
+compose_says("# Study plan\n\n- Monday: chapter 1")
+said = plans.make_and_run("make me a study plan as a Word document")
+assert docx_out.stat().st_size > 0 and workflows.steps(workflows.latest())[2]["evidence"] == "checked on the disk", said
+# stopped mid-way, then resumed: approved again (an old approval never carries over), checked again
+stop = threading.Event()
+resume_md = plans.OUT_DIR / "Resumed.md"
+planner_says(json.dumps(plan_of(("todo", "list_tasks", {}, []), ("draft", "compose", {"instruction": "x"}, ["todo"]),
+                                ("save", "write_file", {"path": str(resume_md), "text": {"output_ref": "draft"}}, ["draft"]))))
+compose_says("resumed text")
+said = plans.make_and_run("x", on_result=lambda n, out: stop.set() if n == "list_tasks" else None, stop=stop)
+wid = workflows.latest()
+assert workflows.workflow(wid)["status"] == "cancelled" and not resume_md.exists(), said
+assert router.route("resume the workflow", []) == ("workflow", {"template": "resume"}, None)
+cards.clear()
+permissions.CONFIRM = lambda text: cards.append(text) and False
+assert router.run(("workflow", {"template": "resume"}, None)) == "Okay, I left it." and cards[0].startswith("carry on with the plan")
+permissions.CONFIRM = lambda text: cards.append(text) or True
+said = router.run(("workflow", {"template": "resume"}, None))
+assert resume_md.read_text(encoding="utf-8") == "resumed text\n" and workflows.workflow(wid)["status"] == "succeeded", said
+settings.ONLINE = False  # a plan that reads Gmail with the internet off: refused before anything runs
+planner_says(json.dumps(meeting))
+assert "answers from the internet are off" in plans.make_and_run("brief")
+settings.ONLINE = True
+assert json.loads(next(l for l in reversed(settings.AUDIT.read_text(encoding="utf-8").splitlines()) if '"plan"' in l))["tool"] == "plan"
+plans.PLANNER, workflows.COMPOSE, permissions.CONFIRM = real_planner, real_compose, real_confirm
+connectors.call, connectors.google_token, connectors.GOOGLE_TOKEN = real_call, real_gtoken, real_gfile
+for k, v in real_creds.items():
+    setattr(settings, k, v) if v is not None else delattr(settings, k)
 
 for name, before in OURS.items():  # (see OURS at the top)
     assert set(vars(sys.modules[name])) <= before, (name, set(vars(sys.modules[name])) - before)
