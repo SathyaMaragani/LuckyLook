@@ -93,7 +93,7 @@ def ask(question, history=(), on_text=lambda s: print(s, end="", flush=True), on
     permissions.CONFIRM = on_confirm
     hit = settings.ROUTE and router.route(question, history)
     if hit:  # a plain command ("mute", "open Downloads"): done straight away, through the same checks and Allow
-        said = router.run(hit, on_tool, on_result)
+        said = router.run(hit, on_tool, on_result, say=on_text, stop=stop)
         on_text(said)
         return said
     events.publish("model_busy", what="chat")  # (a routed command never gets here: the model stays idle)

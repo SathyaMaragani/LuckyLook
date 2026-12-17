@@ -63,6 +63,7 @@ import agent  # noqa: E402
 import events  # noqa: E402
 import memory  # noqa: E402
 import tasks  # noqa: E402
+import workflows  # noqa: E402
 import modes  # noqa: E402
 import pc_events  # noqa: E402
 import permissions  # noqa: E402
@@ -666,6 +667,7 @@ class Lucky:
             events.subscribe(kind, lambda k, d: wake.set())
         events.subscribe("time_change", lambda k, d: clock.__setitem__(0, True))
         try:
+            workflows.recover()  # a workflow cut off by closing waits for "resume the workflow"
             tasks.import_json()  # v1.8's reminders.json, once
         except Exception as e:
             print(f"reminders: importing reminders.json: {e!r}", flush=True)

@@ -14,6 +14,7 @@ from pathlib import Path
 
 import execution
 import tools_local
+import workflows
 
 APPS_SECONDS = 600  # the Start menu's app list is read again after this long
 _apps = (0.0, [])
@@ -139,6 +140,21 @@ def route(question, history=()):
         if at and len(text) >= 2:
             return "remind_me", {"at": at, "text": text[0].upper() + text[1:]}, f"I'll remind you at {at[11:]}."
 
+    if re.fullmatch(r"(plan my day|make (me )?a (daily )?plan( for (today|my day))?|what should i (do|work on) today)", q):
+        return "workflow", {"template": "daily_plan"}, None
+    m = re.fullmatch(r"(?i)(organi[sz]e|tidy( up)?|clean up|sort( out)?) (my |the )?(downloads( folder)?|([a-z]:\\[^?!*\"<>|]*?))[.!]*",
+                     question.strip())
+    if m and (m[7] and os.path.isdir(m[7]) or not m[7]):
+        return "workflow", {"template": "organize", "target": m[7] or str(folder("downloads"))}, None
+    m = re.fullmatch(r"(?i)(brief me on|(write|make|draft) (me )?a briefing (on|for|about)) (the |my )?(.+?)( project| folder)?[.!]*",
+                     question.strip())
+    if m and len(m[6]) >= 2 and (os.path.isdir(m[6]) or indexed_folder(m[6])):
+        return "workflow", {"template": "briefing", "target": m[6]}, None  # (only for a real folder: "brief me on the news" goes to the model)
+    if re.fullmatch(r"(resume|continue|carry on with) (the |my )?(last )?workflow", q):
+        return "workflow", {"template": "resume"}, None
+    if re.fullmatch(r"(show |what'?s |what is )?(the |my )?(last )?workflow('?s)?( status)?", q):
+        return "workflow", {"template": "status"}, None
+
     if re.fullmatch(r"(how much )?(free |disk |storage )*space( do i have| is there| is left| left| free)*"
                     r"( on (my |the )?(pc|computer|laptop|drives?|disks?))?|(show |check )?(my )?(disk|storage) space", q):
         return "system_info", {"kind": "disk"}, None
@@ -166,15 +182,30 @@ def route(question, history=()):
     return None
 
 
+def indexed_folder(name):
+    """Is there a folder by this name in the index? (No index yet, or it's busy: no.)"""
+    try:
+        return os.path.isdir(tools_local.find_folders(name, limit=1).splitlines()[0])
+    except Exception:
+        return False
+
+
 REPLIES = {  # what to say when it didn't go through, in place of the tool's note to the model
     "denied": "Okay, I didn't.",
     "refused": "You've put that folder off limits for me, so I can't look in it.",
 }
 
 
-def run(hit, on_tool=lambda n, a: None, on_result=lambda n, out: None):
+def run(hit, on_tool=lambda n, a: None, on_result=lambda n, out: None, say=lambda s: None, stop=None):
     """Does a route() hit through execution.run_tool. Returns what to tell the user."""
     name, args, said = hit
+    if name == "workflow":  # each of its steps goes through execution.run_tool
+        wid = workflows.latest(unfinished=args["template"] == "resume")
+        if args["template"] == "status":
+            return workflows.timeline(wid) if wid else "No workflows yet."
+        if args["template"] == "resume":
+            return workflows.run(wid, say, on_tool, on_result, stop) if wid else "There's no unfinished workflow."
+        return workflows.start(args["template"], args.get("target", ""), say, on_tool, on_result, stop)
     on_tool(name, args)
     out = execution.run_tool(name, args)
     on_result(name, out)

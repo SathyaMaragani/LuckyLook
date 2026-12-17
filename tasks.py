@@ -50,6 +50,12 @@ MIGRATIONS = [
         task_id integer references tasks(id), created text not null, updated text not null)""",
      "create index jobs_due on jobs(status, due_utc)",
      "create table meta(key text primary key, value text)"],
+    ["""create table workflows(id integer primary key, template text not null, target text not null default '',
+        goal text not null, status text not null, created text not null, updated text not null)""",
+     """create table steps(workflow_id integer not null references workflows(id), seq integer not null, tool text not null,
+        args text not null, needs text not null default '[]', status text not null check (status in ('pending', 'running',
+        'succeeded', 'failed', 'denied', 'skipped', 'cancelled', 'uncertain')), attempts integer not null default 0,
+        result text, evidence text, started real, finished real, primary key (workflow_id, seq))"""],  # workflows.py
 ]
 
 
