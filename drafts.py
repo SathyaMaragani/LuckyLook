@@ -135,3 +135,106 @@ def event_proposal(title: str, start: str, minutes: int = 60, attendees: str = "
     if not save_new(path, data):
         return permissions.Failed(f"the proposal at {path} didn't read back the same")
     return f"saved the meeting proposal to {path}: {title}, {when}; calendar: {clash}; nothing was added or sent"
+
+
+# --- v2.2: sending what was drafted, only with Google write access turned on and an Allow for each ---
+
+def mine(path, ext):
+    """Why LuckyLook won't send this file, or "": only a draft it saved itself (in its documents folder)."""
+    import plans
+    p = Path(path)
+    if p.suffix.lower() != ext:
+        return f"error: only a {ext} draft LuckyLook saved can be sent this way"
+    if not p.is_file():
+        return f"error: there's no draft at {path}"
+    if p.resolve().parent != plans.out_dir().resolve():
+        return f"error: only drafts in LuckyLook's own documents folder ({plans.out_dir()}) can be sent"
+    return ""
+
+
+def write_ready(scope):
+    """Why a Google write can't happen now, or ""."""
+    if not settings.GOOGLE_WRITE:
+        return ("error: sending and adding to Google is turned off (GOOGLE_WRITE in local_settings.py). The draft "
+                "stays on this PC; the user can open and send it themselves")
+    if not connectors.connected("google"):
+        return connectors.not_connected("Google", "Connect Google")
+    if not settings.ONLINE:
+        return "error: answers from the internet are off, so nothing can be sent"
+    connectors.google_token()
+    if scope not in connectors._access.get("scope", scope):
+        return ("error: Google's sign-in doesn't include this yet: sign in again with "
+                ".venv\\Scripts\\python connectors.py google (it will ask for sending and calendar access)")
+    return ""
+
+
+def send_draft(path: str):
+    """Send an email reply draft LuckyLook saved earlier (a .eml in its documents folder), from the user's Gmail.
+    Shows the whole email and asks first. Only when Google write access is turned on."""
+    why = write_ready("gmail.send") or mine(path, ".eml")
+    if why:
+        return why
+    msg = BytesParser(policy=email.policy.default).parsebytes(Path(path).read_bytes())
+    to, subject, body = msg["To"] or "", msg["Subject"] or "", msg.get_body(("plain",)).get_content()
+    if not to:
+        return "error: the draft has no recipient"
+    thread = ""
+    if msg["In-Reply-To"]:
+        hits = connectors.google("gmail/v1/users/me/messages", q=f"rfc822msgid:{msg['In-Reply-To'].strip('<>')}",
+                                 maxResults=1).get("messages", [])
+        thread = hits[0]["threadId"] if hits else ""
+    if not permissions.CONFIRM(f"SEND this email from your Gmail:{SEP}To: {to}\nSubject: {subject}{SEP}{body}{SEP}"
+                               "Once sent it can't be taken back."):
+        return permissions.NO
+    del msg["X-Unsent"]
+    import base64
+    raw = base64.urlsafe_b64encode(msg.as_bytes()).decode()
+    sent = connectors.google_post("gmail/v1/users/me/messages/send", {"raw": raw, **({"threadId": thread} if thread else {})})
+    if not sent.get("id"):
+        return permissions.Failed("Gmail didn't confirm the email was sent")
+    return f"sent the email to {to} (“{subject}”); Gmail id {sent['id']}"
+
+
+def ics_fields(text):
+    """The first event's fields from a .ics file (lines unfolded, values unescaped; ATTENDEE gathered)."""
+    lines = text.replace("\r\n ", "").replace("\n ", "").splitlines()
+    out, people = {}, []
+    for line in lines:
+        key, _, value = line.partition(":")
+        name = key.split(";")[0].upper()
+        if name == "ATTENDEE":
+            people.append(value.split(":", 1)[-1] if value.lower().startswith("mailto:") else value)
+        elif name not in out:
+            out[name] = value.replace("\\n", "\n").replace("\\,", ",").replace("\\;", ";").replace("\\\\", "\\")
+    out["ATTENDEES"] = people
+    return out
+
+
+def add_event(path: str, invite: bool = False):
+    """Add a meeting proposal LuckyLook saved earlier (a .ics in its documents folder) to the user's Google Calendar.
+    invite: also email the invitation to the people on it (off: they are listed but not notified). Asks first.
+    Only when Google write access is turned on."""
+    why = write_ready("calendar.events") or mine(path, ".ics")
+    if why:
+        return why
+    f = ics_fields(Path(path).read_text(encoding="utf-8"))
+    try:
+        fmt = "%Y%m%dT%H%M%SZ"
+        begin = datetime.datetime.strptime(f["DTSTART"], fmt).replace(tzinfo=datetime.timezone.utc)
+        end = datetime.datetime.strptime(f["DTEND"], fmt).replace(tzinfo=datetime.timezone.utc)
+    except (KeyError, ValueError):
+        return "error: the proposal's times can't be read"
+    title, people = f.get("SUMMARY", "(no title)"), f["ATTENDEES"]
+    local = begin.astimezone()
+    note = (f"\nGoogle will email the invitation to: {', '.join(people)}" if invite and people else
+            f"\nListed but NOT notified: {', '.join(people)}" if people else "")
+    if not permissions.CONFIRM(f"ADD to your Google Calendar:{SEP}{title}\n{local:%A %d %B %Y, %H:%M}–"
+                               f"{end.astimezone():%H:%M}" + (f"\nNotes: {f['DESCRIPTION']}" if f.get("DESCRIPTION") else "")
+                               + f"{note}{SEP}"):
+        return permissions.NO
+    event = {"summary": title, "description": f.get("DESCRIPTION", ""), "start": {"dateTime": begin.isoformat()},
+             "end": {"dateTime": end.isoformat()}, "attendees": [{"email": p} for p in people]}
+    made = connectors.google_post("calendar/v3/calendars/primary/events?sendUpdates=" + ("all" if invite else "none"), event)
+    if not made.get("id"):
+        return permissions.Failed("Google Calendar didn't confirm the event")
+    return f"added “{title}” to your Google Calendar, {local:%a %d %b %H:%M}" + (" and sent the invitations" if invite and people else "")

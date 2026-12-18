@@ -70,6 +70,13 @@ RUN_SECONDS = 120  # run_command stops a command after this long
 REMINDERS = HERE / "reminders.json"
 QUIET = ""  # "22:00-07:00": LuckyLook's notifications wait until it ends (Settings › Today); "" = never quiet
 ONLINE = True  # answers from the internet (weather, web_search, read_webpage, YouTube lookups); ⚙ Settings switches it
+GOOGLE_WRITE = False  # v2.2: send LuckyLook's email drafts and add its meeting proposals (each after Allow; sign in again)
+HOME_ASSISTANT_URL = ""  # v3.0 smart home: your Home Assistant, e.g. "http://homeassistant.local:8123"
+HOME_ASSISTANT_TOKEN = ""  # its long-lived token (your profile › Security): put it in local_settings.py, never here
+TODOIST_TOKEN = ""  # v2.2: Todoist › Settings › Integrations › Developer (local_settings.py)
+SKILL_CATALOGUE = ""  # v3.0: a folder of .luckyskill files to list and import from (e.g. one your team shares)
+TRUSTED_SKILL_KEYS = {}  # publishers whose signed skills you trust: {"name": "-----BEGIN RSA PUBLIC KEY-----..."}
+PHONE = False  # v3.0: answer "lucky …" messages you write in your Telegram Saved Messages (phone.py); Settings switches it
 MCP_SERVERS = {}  # local MCP servers the owner chose (mcp_client.py): {} = none, and the tool isn't offered
 MEMORY_MEANING = False  # also recall memories by meaning (the local embedding model; v2.1 Phase D, see docs/v2.1-report.md)
 MEMORY = True  # saved memories: remembered and recalled (Settings › Memory switches it off)

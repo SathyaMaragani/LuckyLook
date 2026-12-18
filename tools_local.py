@@ -268,13 +268,23 @@ def look_at_image(path: str, question: str = ""):
         return json.load(r)["message"]["content"]
 
 
-def look_at_screen(question: str = ""):
+def look_at_screen(question: str = "", region: str = ""):
     """See what's on the user's screen right now, for "what does this error mean", "what am I looking at", etc.
-    LuckyLook's own popup doesn't show up in it. question: what to find out."""
-    return look_at_window(None, question or "Describe what's on this screen, including any text, errors or dialogs.")
+    LuckyLook's own popup doesn't show up in it. question: what to find out. region: "" (whole screen), "window" (just
+    the window the user was in), or left, right, top, bottom (that half of the screen)."""
+    question = question or "Describe what's on this screen, including any text, errors or dialogs."
+    region = region.strip().lower()
+    if region == "window":
+        import pc_events
+        if pc_events.in_front() in ("", "a private window"):
+            return "error: I can't tell which window you mean (or it's a private one): say what to look at"
+        return look_at_window(pc_events.LAST["hwnd"], question)
+    if region and region not in ("left", "right", "top", "bottom"):
+        return "error: region is window, left, right, top or bottom"
+    return look_at_window(None, question, region)
 
 
-def look_at_window(hwnd, question):
+def look_at_window(hwnd, question, half=""):
     """Asks the model about one window (hwnd: just that window's own picture, even if other windows cover it), or
     the whole screen (None: private windows are blacked out)."""
     png = Path(tempfile.gettempdir()) / "luckylook_screen.png"
@@ -298,6 +308,13 @@ def look_at_window(hwnd, question):
                    "$g.FillRectangle([Drawing.Brushes]::Black, [int]$r.X, [int]$r.Y, [int]$r.Width, [int]$r.Height) } } }; "
                    f"$i.Save('{png}')")
     try:
+        if half:  # (v2.5: one half of the screen, cut from the picture whose private windows are already blacked out)
+            from PIL import Image
+            with Image.open(png) as im:
+                w, h = im.size
+                box = {"left": (0, 0, w // 2, h), "right": (w // 2, 0, w, h), "top": (0, 0, w, h // 2),
+                       "bottom": (0, h // 2, w, h)}[half]
+                im.crop(box).save(png)
         return look_at_image(str(png), question)
     finally:
         png.unlink(missing_ok=True)  # screenshots can show private things: don't leave one lying around

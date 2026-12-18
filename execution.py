@@ -63,6 +63,6 @@ def run_tool(name, args):
         out, status = f"error: {e}", "error"
     finally:
         permissions.CONFIRM = real_confirm
-    if permissions.RISK[name] in ("act", "local"):
+    if permissions.RISK[name] in ("act", "local") or asked:  # (a browser click asks inside an "online" tool)
         audit.audit(name, status, asked)
     return result(out, status)

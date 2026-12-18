@@ -70,6 +70,19 @@ CASES = [
     ("which github issues are assigned to me", {"github"}),
     ("find the budget sheet in my google drive", {"drive_files"}),
     ("search my notion for the trip plan", {"notion_search"}),
+    ("every time I open VS Code, remind me to update my timesheet", {"automation"}),
+    ("where was I on the D:\\code\\shop project", {"project"}),
+    ("open bbc.com in your browser and tell me the top headline", {"browser", "read_webpage"}),
+    ("what do you know about Priya?", {"knowledge"}),
+    ("show the git log of D:\\code\\shop", {"code"}),
+    ("quiz me on my Physics flashcards", {"study"}),
+    ("make an invoice for Acme: website design 25000", {"business"}),
+    ("search everywhere for the Zephyr contract", {"search_everywhere"}),
+    ("save Code, D:\\code\\shop and localhost:3000 as my dev workspace", {"workspace"}),
+    ("run my weekly report skill", {"skill"}),
+    ("transcribe D:\\Recordings\\lecture 3.mp3", {"transcribe"}),
+    ("find photos that look like D:\\Photos\\goa beach.jpg", {"similar_images"}),
+    ("what's in the left half of my screen?", {"look_at_screen"}),
 ]
 
 

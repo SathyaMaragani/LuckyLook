@@ -99,12 +99,13 @@ def write_file(path: str, text: str):
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
     text = text.replace("\r\n", "\n")  # Windows adds its own \r when writing
     text = text if text.endswith("\n") else text + "\n"
-    if Path(path).suffix.lower() in (".docx", ".pdf"):
-        return document(path, text, old)
-    if Path(path).suffix.lower() == ".xlsx":
-        return spreadsheet(path, text, old)
-    if Path(path).suffix.lower() == ".pptx":
-        return slides(path, text, old)
+    maker = {".docx": document, ".pdf": document, ".xlsx": spreadsheet, ".pptx": slides}.get(Path(path).suffix.lower())
+    if maker:
+        out = maker(path, text, old)
+        if not isinstance(out, permissions.Failed) and not str(out).startswith("error"):
+            import workspace
+            workspace.keep_source(path, text)  # (in LuckyLook's own folder: the editor edits this Markdown)
+        return out
     Path(path).write_text(text, encoding="utf-8")
     if Path(path).read_text(encoding="utf-8") != text:
         return permissions.Failed(f"wrote {path}, but reading it back gave different text")

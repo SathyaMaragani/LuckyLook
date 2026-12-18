@@ -13,3 +13,6 @@ fpdf2
 uharfbuzz
 openpyxl
 python-pptx
+websockets
+rsa
+pyaes

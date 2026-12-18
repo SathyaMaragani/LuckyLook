@@ -9,7 +9,8 @@
     <div class="brand drag"><img src="LOGO.png" alt="">LuckyLook</div>
     <button class="newchat" id="new"><i class="ic ic-plus"></i>New chat</button>
     <nav id="chats"></nav>
-    <button class="newchat settings-btn" id="open-settings"><i class="ic ic-gear"></i>Settings</button>
+    <button class="newchat settings-btn" id="open-work"><i class="ic ic-folder"></i>Workspace</button>
+    <button class="newchat settings-btn" id="open-settings" style="margin-top:0"><i class="ic ic-gear"></i>Settings</button>
     <div class="side-foot" id="foot">Runs on this PC · nothing leaves it</div>
   </aside>
   <main class="center">
@@ -20,13 +21,50 @@
       <button class="icon-btn close" id="close" title="Close"><i class="ic ic-close"></i></button>
     </div>
     <div id="log" class="log"></div>
+    <div id="work" class="log settings hidden">
+      <div class="set-wrap">
+        <h2>Workspace</h2>
+        <section class="card">
+          <h4><i class="ic ic-folder"></i>Documents LuckyLook wrote</h4>
+          <div id="docs" class="sub">None yet. Try “write a one-page plan for the shop launch as a Word document”.</div>
+          <div id="doc-view" class="hidden">
+            <div class="opt"><span><b id="doc-name"></b><small id="doc-note"></small></span><span class="row-btns">
+              <button class="btn" id="doc-edit">Edit</button><button class="btn primary hidden" id="doc-save">Save</button>
+              <button class="btn" id="doc-open">Open</button><button class="btn" id="doc-close">Close</button></span></div>
+            <pre id="doc-text" class="doc-text"></pre>
+            <textarea id="doc-src" class="doc-text hidden" spellcheck="true"></textarea>
+          </div>
+        </section>
+        <section class="card">
+          <h4><i class="ic ic-bell"></i>Automations</h4>
+          <div id="autos" class="sub">None yet. Try “when I open VS Code, remind me to update my timesheet”.</div>
+          <div id="runs" class="sub" style="margin-top:8px"></div>
+        </section>
+        <section class="card">
+          <h4><i class="ic ic-chip"></i>Study, invoices and workspaces</h4>
+          <div id="misc" class="sub">Nothing yet.</div>
+        </section>
+        <section class="card">
+          <h4><i class="ic ic-cpu"></i>Models in memory</h4>
+          <div id="models" class="sub">None loaded (Ollama loads one with the next question).</div>
+        </section>
+      </div>
+    </div>
     <div id="settings" class="log settings hidden">
       <div class="set-wrap">
         <h2>Settings</h2>
         <section class="card">
+          <h4><i class="ic ic-db"></i>Backup and sync</h4>
+          <div class="opt"><span><b>Encrypted backup</b><small>Memories, to-dos, automations, decks, clients, skills and settings, locked with your passphrase (not kept anywhere). Save it in a synced folder to restore on another PC. Account sign-ins stay on each PC.</small></span></div>
+          <div class="opt"><input id="bk-folder" class="btn" style="flex:1;text-align:left" placeholder="Folder, e.g. C:\Users\you\OneDrive\LuckyLook"><input id="bk-pass" class="btn" type="password" style="width:170px;text-align:left" placeholder="Passphrase"></div>
+          <div class="opt"><span><small>To restore, put the backup file's full path in the first box.</small></span><span class="row-btns"><button class="btn primary" id="bk-make">Back up</button><button class="btn" id="bk-restore">Restore</button></span></div>
+        </section>
+        <section class="card">
           <h4><i class="ic ic-mic"></i>Voice</h4>
           <label class="opt"><span><b>Listen for “Hey Lucky”</b><small>The mic stays open while this is on; Windows shows its mic icon.</small><small class="warn hidden" id="mic-error"></small></span><input type="checkbox" class="switch" data-set="wake"></label>
           <label class="opt"><span><b>Speak answers</b><small>Spoken questions get a spoken answer too (off: text only).</small></span><input type="checkbox" class="switch" data-set="speak"></label>
+          <label class="opt"><span><b>Keep the conversation going</b><small>After a spoken answer it listens 5 seconds for a follow-up, without “Hey Lucky”.</small></span><input type="checkbox" class="switch" data-set="conversation"></label>
+          <label class="opt"><span><b>Talk over it to interrupt</b><small>Speaking while it talks stops it and it listens. Best with headphones: through speakers its own voice could stop it.</small></span><input type="checkbox" class="switch" data-set="barge"></label>
           <div class="opt"><span><b>Voice</b><small>All run on this PC.</small></span><span class="row-btns"><select id="voice-pick"></select><button class="btn" data-do="hear">Hear it</button></span></div>
         </section>
         <section class="card">
@@ -59,6 +97,7 @@
         </section>
         <section class="card">
           <h4><i class="ic ic-chat"></i>Telegram</h4>
+          <label class="opt"><span><b>Phone companion</b><small>Write “lucky …” in your Telegram Saved Messages to ask LuckyLook from your phone; actions ask there with a code. Anyone using your Telegram could ask too.</small></span><input type="checkbox" class="switch" data-set="phone"></label>
           <div class="opt"><span><b id="tg-status">…</b><small>Read, search, download and send with your own Telegram account.</small></span><span class="row-btns"><button class="btn primary" id="tg-connect" data-do="telegram">Connect…</button><button class="btn hidden" id="tg-disconnect">Disconnect</button></span></div>
         </section>
         <section class="card">
@@ -200,7 +239,60 @@ $("#close").onclick = () => api().close();
 $("#panel").onclick = () => document.body.classList.toggle("no-panel");
 $("#reindex").onclick = () => { api().reindex(); LL.toast("Reindexing all drives in the background"); };
 // ---------- Settings ----------
+function showWork(on) {
+  if (on) showSettings(false);
+  $("#work").classList.toggle("hidden", !on);
+  log.classList.toggle("hidden", on);
+  $(".composer-wrap").classList.toggle("hidden", on);
+  $("#title").textContent = on ? "Workspace" : (chat ? $(".chatrow.on .t")?.textContent || "Chat" : "New chat");
+  if (on) api().workspace().then(work);
+}
+let docPath = "";
+function work(w) {
+  const rows = (box, items, fn, none) => { box.innerHTML = ""; box.classList.toggle("sub", !items.length);
+    if (!items.length) { box.textContent = none; return; } for (const x of items) box.appendChild(fn(x)); };
+  rows($("#docs"), w.documents, (d) => { const r = el("div", "rem");
+    r.append(el("span", "", d.name), el("span", "sub", new Date(d.changed * 1000).toLocaleString([], { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })));
+    r.style.cursor = "pointer"; r.onclick = () => viewDoc(d.path, d.name); return r; }, "None yet.");
+  rows($("#autos"), w.automations, (a) => { const r = el("label", "opt");
+    const t = r.appendChild(el("span")); t.append(el("b", "", `#${a.id} ${a.name}`), el("small", "", `when ${a.when} → ${a.then}${a.what ? ": " + a.what : ""}`));
+    const sw = r.appendChild(el("input", "switch")); sw.type = "checkbox"; sw.checked = a.on;
+    sw.onchange = () => api().automation_set(a.id, sw.checked); return r; }, "None yet.");
+  $("#runs").textContent = w.runs.length ? "Lately: " + w.runs.slice(0, 5).join(" · ") : "";
+  const misc = [];
+  for (const d of w.decks || []) misc.push(`Deck ${d.deck}: ${d.cards} cards, ${d.due} due`);
+  for (const u of w.unpaid || []) misc.push(`Unpaid ${u.number} ${u.client} ${u.total}${u.late ? " — overdue" : ""}`);
+  if ((w.workspaces || []).length) misc.push("Workspaces: " + w.workspaces.join(", "));
+  rows($("#misc"), misc, (t) => el("div", "rem", t), "Nothing yet.");
+  rows($("#models"), w.models, (m) => el("div", "rem", `${m.name} · ${m.gb} GB (${m.vram_gb} GB on the graphics card)`),
+    "None loaded (Ollama loads one with the next question).");
+}
+function viewDoc(path, name) {
+  api().open_doc(path).then((d) => {
+    if (d.error) { LL.toast(d.error); return; }
+    docPath = path;
+    $("#doc-view").classList.remove("hidden");
+    $("#doc-name").textContent = name;
+    $("#doc-note").textContent = d.editable ? "Edit changes the text; the file is made again and the old one goes to the Recycle Bin." : "View only.";
+    $("#doc-text").textContent = d.text; $("#doc-src").value = d.source;
+    $("#doc-edit").classList.toggle("hidden", !d.editable);
+    editDoc(false);
+  });
+}
+function editDoc(on) {
+  $("#doc-text").classList.toggle("hidden", on); $("#doc-src").classList.toggle("hidden", !on);
+  $("#doc-save").classList.toggle("hidden", !on); $("#doc-edit").textContent = on ? "Cancel" : "Edit";
+}
+$("#doc-edit").onclick = () => editDoc($("#doc-src").classList.contains("hidden"));
+$("#doc-save").onclick = () => api().save_doc(docPath, $("#doc-src").value).then((r) => {
+  LL.toast(r.error || r.ok); if (!r.error) { viewDoc(docPath, $("#doc-name").textContent); api().workspace().then(work); } });
+$("#doc-open").onclick = () => api().open(docPath);
+$("#doc-close").onclick = () => $("#doc-view").classList.add("hidden");
+$("#open-work").onclick = () => showWork(true);
+$("#bk-make").onclick = () => api().backup($("#bk-folder").value, $("#bk-pass").value).then((r) => { LL.toast(r.error || r.ok); $("#bk-pass").value = ""; });
+$("#bk-restore").onclick = () => api().restore($("#bk-folder").value, $("#bk-pass").value).then((r) => { LL.toast(r.error || r.ok); $("#bk-pass").value = ""; });
 function showSettings(on) {
+  if (on) $("#work").classList.add("hidden");
   $("#settings").classList.toggle("hidden", !on);
   log.classList.toggle("hidden", on);
   $(".composer-wrap").classList.toggle("hidden", on);

@@ -9,11 +9,19 @@ import settings
 import tools_actions
 import tools_chat
 import tools_computer
+import automations
+import browser
+import business
+import dev
 import drafts
 import mcp_client
+import media
 import connectors
 import tools_local
+import study
+import skills
 import tasks
+import workspace
 import tools_web
 
 
@@ -25,11 +33,20 @@ FUNCS = {f.__name__: f for f in [tools_local.search_content, tools_local.search_
                                   tools_actions.write_file, tools_actions.edit_file, tools_actions.run_command, tools_actions.recycle_item,
                                   tools_computer.read_window, tools_computer.use_window, connectors.gmail, connectors.calendar,
                                   connectors.drive_files, connectors.github, connectors.notion_search, connectors.connections,
-                                  drafts.email_reply_draft, drafts.event_proposal, mcp_client.mcp_call]}
+                                  drafts.email_reply_draft, drafts.event_proposal, mcp_client.mcp_call,
+                                  drafts.send_draft, drafts.add_event, connectors.todoist, connectors.todoist_add,
+                                  automations.automation, dev.project, browser.browser,
+                                  memory.knowledge, dev.code, study.study, business.business,
+                                  workspace.workspace, workspace.search_everywhere, skills.skill,
+                                  media.transcribe, media.similar_images, media.dictate, media.meeting, connectors.home]}
 OPTIONAL = {"read_window": lambda: settings.COMPUTER, "use_window": lambda: settings.COMPUTER,  # off: not shown to the model
             **{t: (lambda: connectors.connected("google")) for t in ("gmail", "calendar", "drive_files")},
             "email_reply_draft": lambda: connectors.connected("google"),
             "mcp_call": lambda: bool(settings.MCP_SERVERS),
+            "home": lambda: connectors.connected("home_assistant") and bool(settings.HOME_ASSISTANT_URL),
+            "dictate": lambda: False, "meeting": lambda: False,  # the microphone: only from the user's own words (router)
+            **{t: (lambda: settings.GOOGLE_WRITE and connectors.connected("google")) for t in ("send_draft", "add_event")},
+            **{t: (lambda: connectors.connected("todoist")) for t in ("todoist", "todoist_add")},
             "github": lambda: connectors.connected("github"), "notion_search": lambda: connectors.connected("notion"),
             "connections": lambda: any(map(connectors.connected, ("google", "github", "notion")))}
 TYPES = {str: "string", int: "integer", float: "number", bool: "boolean", dict: "object"}

@@ -58,6 +58,22 @@ MIGRATIONS = [
         'succeeded', 'failed', 'denied', 'skipped', 'cancelled', 'uncertain')), attempts integer not null default 0,
         result text, evidence text, started real, finished real, primary key (workflow_id, seq))"""],  # workflows.py
     ["create table projects(id integer primary key, name text not null, path text not null, created text not null)"],  # today.py
+    ["""create table automations(id integer primary key, name text not null, trigger text not null,
+        arg text not null default '', action text not null, payload text not null default '',
+        enabled integer not null default 1, created text not null)""",
+     """create table automation_runs(automation_id integer not null, at real not null, status text not null,
+        note text not null default '')"""],  # automations.py (v2.2)
+    ["""create table cards(id integer primary key, deck text not null collate nocase, front text not null, back text not null,
+        ease real not null default 2.5, interval integer not null default 0, reps integer not null default 0,
+        due text not null, created text not null)""",  # study.py (v2.3)
+     """create table clients(id integer primary key, name text not null unique collate nocase,
+        email text not null default '', notes text not null default '', created text not null)""",
+     """create table invoices(id integer primary key, number text not null unique, kind text not null, client text not null,
+        total real not null, currency text not null, status text not null default 'open', path text not null,
+        created text not null, due text)"""],  # business.py (v2.3)
+    ["create table workspaces(id integer primary key, name text not null unique collate nocase, items text not null, created text not null)",
+     """create table skills(id integer primary key, name text not null unique collate nocase, goal text not null,
+        plan text not null, publisher text not null default 'you', created text not null)"""],  # workspace.py, skills.py (v2.4)
 ]
 
 

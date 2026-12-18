@@ -114,16 +114,36 @@ def exe_of(hwnd):
 WINEVENTPROC = ctypes.WINFUNCTYPE(None, ctypes.c_void_p, wintypes.DWORD, wintypes.HWND, ctypes.c_long, ctypes.c_long,
                                   wintypes.DWORD, wintypes.DWORD)
 _front = [None]
+LAST = {"hwnd": None, "exe": ""}  # the last window in front that isn't LuckyLook's own (v2.3 context awareness)
 
 
 def on_foreground(hook, event, hwnd, obj, child, thread, at):
     exe = exe_of(hwnd) if hwnd else ""
+    pid = wintypes.DWORD()
+    u32.GetWindowThreadProcessId(wintypes.HWND(hwnd), ctypes.byref(pid))
+    if hwnd and exe and pid.value != os.getpid():
+        LAST.update(hwnd=hwnd, exe=exe)
     if exe and exe != _front[0]:  # Alt-Tab through windows of one app: one event
         _front[0] = exe
         events.publish("foreground", exe=exe)
 
 
 _proc = WINEVENTPROC(on_foreground)  # kept alive for as long as Windows may call it
+
+
+def in_front():
+    """What the user was looking at before LuckyLook: "Code.exe — app.py - shop - Visual Studio Code". A private
+    window (settings.PRIVATE_WINDOWS) gives only "a private window"; "" if nothing is known."""
+    import fnmatch
+    import settings
+    hwnd = LAST["hwnd"]
+    if not hwnd or not u32.IsWindow(wintypes.HWND(hwnd)):
+        return ""
+    buf = ctypes.create_unicode_buffer(512)
+    u32.GetWindowTextW(wintypes.HWND(hwnd), buf, 512)
+    if any(fnmatch.fnmatch(buf.value, p) for p in settings.PRIVATE_WINDOWS):
+        return "a private window"
+    return f"{LAST['exe']} — {buf.value}" if buf.value else LAST["exe"]
 
 
 def foreground_hook():

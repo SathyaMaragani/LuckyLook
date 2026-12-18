@@ -142,7 +142,7 @@ With `COMPUTER = True` in `local_settings.py`, LuckyLook can use other apps' win
 - **Activating them:** restart LuckyLook after connecting. A service's tools are offered to the model only once it's connected.
 - **Turning them off:** they count as internet answers, so ⚙ Settings › **Answers from the internet** turns them off too.
 - **Untrusted text:** emails and pages are treated as information, never instructions.
-- **Read-only for now:** nothing sends, creates or deletes.
+- **Read-only unless you choose:** nothing sends, creates or deletes. With `GOOGLE_WRITE = True` and a new Google sign-in (`connectors.py google`), LuckyLook can also send a draft it saved and add a calendar event, each only after an Allow card showing all of it.
 - **Checking them:** "which services are connected?" shows each service's account, and whether it can read anything. For example, Notion can read nothing until you share pages with it.
 
 ### Plans: a document from several sources
@@ -184,6 +184,23 @@ MCP_SERVERS = {"notes": {"command": [r"C:\Tools\notes-mcp.exe"],          # the 
 - **One call at a time:** the server runs for that one call, in a temporary folder, without your account tokens, and is stopped afterwards.
 - **What comes back** is treated as information, never instructions. If the server can reach the internet (`"network"`, on unless you set it off), it's refused while Answers from the internet is off.
 - **Supported versions:** MCP 2026-07-28, and the older 2025-11-25 and earlier through stdio. Servers reached over the network aren't supported.
+
+### More (v2.2 – v3.0): each off or asking first
+
+- **Todoist:** `TODOIST_TOKEN = "…"` in `local_settings.py` (Todoist › Settings › Integrations › Developer). Reads today's and overdue tasks; adding one asks.
+- **Automations:** "when Steam starts, tell me to take breaks", "at 18:00 every day give me my briefing", "when a file lands in Downloads, notify me". Adding one asks; at most 6 runs an hour; Workspace › Automations switches each one off.
+- **Its own browser:** "open bbc.com in your browser and read the headline". A separate, private Edge window with a throwaway profile, never your Edge profiles. Opening, clicking and typing ask; it never types into password, card or code fields.
+- **Projects and code:** "where was I on LuckyLook?", "show the git log of D:\code\shop", "run the tests in D:\code\shop" (asks first).
+- **What it knows about someone:** "what do you know about Priya?" (memories, connections and to-dos).
+- **Study:** flashcards from your notes, then spaced-repetition quizzes. **Business:** clients, quotes and invoices saved as documents, and what's unpaid.
+- **Workspace** (sidebar): your documents (view and edit; the old version goes to the Recycle Bin), automations, decks and invoices, and which AI models are loaded. "Search everywhere for X" looks in files, memories, to-dos and connected services at once. "Save Code, D:\code\shop and localhost:3000 as my dev workspace", then "start my dev workspace".
+- **Skills:** "save that as a skill called weekly report" keeps a plan that worked; "run my weekly report skill" shows it and asks again. Skills can be shared as signed `.luckyskill` files; one not signed by someone in `TRUSTED_SKILL_KEYS` says so on its card. `SKILL_CATALOGUE` lists a folder of them.
+- **Voice:** after a spoken answer it listens a few more seconds for a follow-up (⚙ Settings › Voice). "Talk over it to interrupt" is off by default.
+- **Dictation and meetings:** "dictate" types what you say into the window you were in, after showing it. "Record the meeting" asks first, then "stop the meeting" writes a summary, action items and transcript note; the audio isn't kept.
+- **Audio, video and pictures:** "transcribe D:\Recordings\lecture.mp3" (then searchable), "find photos like this one", "what's in the left half of my screen?".
+- **Phone companion** (off; ⚙ Settings): write "lucky …" in your Telegram **Saved Messages** to ask from your phone. Actions ask there, with a 4-digit code to reply. Anyone using your Telegram account could ask too.
+- **Backup and sync** (⚙ Settings): an encrypted backup of memories, to-dos, automations and settings, locked with your passphrase (never kept). Save it in OneDrive or on a USB stick and restore it on another PC. Sign-ins stay on each PC.
+- **Smart home:** `HOME_ASSISTANT_URL` and `HOME_ASSISTANT_TOKEN` in `local_settings.py`. Lists devices; switching or dimming asks; it never locks, unlocks or arms anything.
 
 ## Privacy
 

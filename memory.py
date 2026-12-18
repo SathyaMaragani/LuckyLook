@@ -39,7 +39,9 @@ MIGRATIONS = [  # one list of statements per schema version; each runs in one tr
      "create virtual table mem_fts using fts5(content, project, tokenize='porter unicode61 remove_diacritics 2')",
      "create table meta(key text primary key, value text)"],
     ["create table mem_vec(id integer primary key, vec blob not null)"],  # meaning vectors, made only when recalled
+    ["create table mem_about(mem_id integer not null, name text not null collate nocase, primary key (mem_id, name))"],  # v2.3 graph
 ]
+ABOUT_TOP = 2  # memories found only because the question names who or what they're about (own slots)
 MEANING_MIN = 0.55  # cosine a memory needs to be recalled by meaning: set on the benchmark's CASES (just above the
 MEANING_BATCH = 512  # new memories given a vector per question at most (~3 s): the rest with the next ones
 MEANING_TOP = 2  # best score of any unrelated question, 0.545), then checked on HELD_OUT; at most this many, own slots
@@ -85,6 +87,9 @@ def migrate(con, steps=None):
     have = con.execute("pragma user_version").fetchone()[0]
     for version, statements in enumerate(steps[have:], have + 1):
         con.execute("begin immediate")
+        if con.execute("pragma user_version").fetchone()[0] >= version:  # another connection did it meanwhile
+            con.execute("rollback")
+            continue
         try:
             for sql in statements:
                 con.execute(sql)
@@ -169,6 +174,7 @@ def delete(mid):
         try:
             con.execute(f"delete from mem_fts where rowid in ({marks})", ids)
             con.execute(f"delete from mem_vec where id in ({marks})", ids)  # (its meaning goes too)
+            con.execute(f"delete from mem_about where mem_id in ({marks})", ids)  # (and its links)
             con.execute(f"delete from memories where id in ({marks})", ids)
             con.execute(f"update memories set supersedes = null where supersedes in ({marks})", ids)
             con.execute("commit")
@@ -236,6 +242,16 @@ def recall(question, limit=RECALL):
                                  f"where mem_fts match ? and {live} order by f.rank limit 40",
                                  (" OR ".join(f'"{w}"' for w in sorted(also)), now())):
                 if len(found) < ALIAS_TOP and fits(r[3]) and r[0] not in {o[0] for o in out}:
+                    found.append(r)
+            out, limit = out + found, limit + len(found)
+        names = [n for (n,) in con.execute("select distinct name from mem_about")
+                 if re.search(rf"(?<!\w){re.escape(n.lower())}(?!\w)", q)]
+        if names:  # its own few slots: who or what the question names
+            found = []
+            for r in con.execute(f"select m.id, m.kind, m.content, m.project from mem_about a join memories m on m.id = a.mem_id "
+                                 f"where a.name in ({','.join('?' * len(names))}) and {live} order by m.updated desc limit 20",
+                                 (*names, now())):
+                if len(found) < ABOUT_TOP and fits(r[3]) and r[0] not in {o[0] for o in out + found}:
                     found.append(r)
             out, limit = out + found, limit + len(found)
         if words:
@@ -355,10 +371,11 @@ def export_md():
     return "".join(f"- {('[' + m['project'] + '] ') if m['project'] else ''}{m['content']}\n" for m in reversed(listing()))
 
 
-def remember(fact: str, kind: str = "fact", project: str = "", replaces: int = 0):
+def remember(fact: str, kind: str = "fact", project: str = "", replaces: int = 0, about: str = ""):
     """Save something the user asked you to remember. Only when they ask. kind: fact, preference (likes, how they
     want things done), profile (about them) or project (with project: its name). replaces: the #id of a saved memory
-    this corrects (the user said it changed or was wrong). Never passwords, codes, keys or card numbers."""
+    this corrects (the user said it changed or was wrong). about: the people, places or things it's about, comma-
+    separated ("Priya, Acme"). Never passwords, codes, keys or card numbers."""
     if not settings.MEMORY:
         return "refused: memory is turned off in Settings"
     if replaces:  # a correction hides the old memory: as weighty as forgetting it, so asked like it
@@ -373,8 +390,44 @@ def remember(fact: str, kind: str = "fact", project: str = "", replaces: int = 0
         return f"refused: not saved, because {e}. Tell the user it wasn't saved and why."
     except ValueError as e:
         return f"error: {e}"
+    names = list(dict.fromkeys(" ".join(n.split())[:40] for n in about.split(",") if n.strip()))[:5]
+    if names:
+        with _lock, closing(connect()) as con:
+            con.executemany("insert or ignore into mem_about(mem_id, name) values (?, ?)", [(mid, n) for n in names])
     events.publish("memory_changed")
-    return f"remembered (#{mid})" + (f", replacing #{replaces}" if replaces else "")
+    return f"remembered (#{mid})" + (f", replacing #{replaces}" if replaces else "") + (f", about {', '.join(names)}" if names else "")
+
+
+def knowledge(name: str):
+    """Everything the user has told LuckyLook about a person, place, project or thing, and what it's connected to:
+    memories about it or mentioning it, its to-dos, and the other names that come up with it. Use for "what do you
+    know about Priya", "who is connected to the Acme deal"."""
+    if not settings.MEMORY:
+        return "refused: memory is turned off in Settings"
+    name = " ".join(name.split())
+    if not name:
+        return "error: knowledge needs a name"
+    out, live = [], "status = 'active' and (expires is null or expires > ?)"
+    if settings.MEMORY_DB.exists():
+        with closing(connect()) as con:
+            about = con.execute(f"select m.id, m.content from mem_about a join memories m on m.id = a.mem_id where a.name = ? "
+                                f"and {live} order by m.updated desc limit 20", (name, now())).fetchall()
+            said = con.execute(f"select m.id, m.content from mem_fts f join memories m on m.id = f.rowid where mem_fts match ? "
+                               f"and {live} order by f.rank limit 20", ('"' + name.replace('"', '') + '"', now())).fetchall()
+            ids = [i for i, _ in about] + [i for i, _ in said]
+            linked = con.execute(f"select name, count(*) from mem_about where mem_id in ({','.join('?' * len(ids))}) and name != ? "
+                                 "group by name order by count(*) desc limit 10", (*ids, name)).fetchall() if ids else []
+        seen = set()
+        for i, c in about + said:
+            if i not in seen:
+                seen.add(i)
+                out.append(f"- #{i} {c}")
+        if linked:
+            out.append("Connected: " + ", ".join(f"{n} ({k})" for n, k in linked))
+    import tasks
+    todo = [t["title"] for t in tasks.open_tasks() if name.lower() in (t["title"] + " " + t["project"]).lower()]
+    out += [f"- to-do: {t}" for t in todo[:10]]
+    return f"About {name}:\n" + "\n".join(out) if out else f"Nothing saved about {name} yet."
 
 
 def forget_memory(id: int):

@@ -313,3 +313,7 @@ body.listening .search input::placeholder, body.listening .composer textarea::pl
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 0s !important; animation-iteration-count: 1 !important; transition-duration: 0s !important; }
 }
+
+.doc-text { display: block; width: 100%; min-height: 220px; max-height: 60vh; overflow: auto; margin-top: 10px; padding: 12px;
+  border-radius: 10px; background: var(--layer-2); border: 1px solid var(--edge); white-space: pre-wrap; font: 13px/1.5 ui-monospace, Consolas, monospace; }
+textarea.doc-text { resize: vertical; }

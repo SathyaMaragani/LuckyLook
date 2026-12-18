@@ -25,6 +25,10 @@ KOKORO_LANG = {"a": "en-us", "b": "en-gb", "h": "hi", "e": "es", "f": "fr-fr", "
 SILENCE_SECONDS = 0.8  # this long quiet after speaking ends a request
 MAX_SECONDS = 20
 GIVE_UP_SECONDS = 6  # nothing said for this long: stop listening
+FOLLOW_UP_SECONDS = 5  # v2.5 conversation: after a spoken answer, listen this long for a follow-up (no "Hey Lucky")
+BARGE_IN = False  # v2.5: talking over LuckyLook stops it and it listens. Off by default: through speakers (no echo
+BARGE_LOUD = 2500  # cancellation here) its own voice could stop it; with headphones turn it on (Settings › Voice)
+BARGE_BLOCKS = 3  # this many loud 0.1 s blocks in a row while it speaks
 UNLOAD_MINUTES = 10  # Whisper (about 500 MB) is unloaded after this long without voice use
 RATE = 16000  # what Whisper and Vosk want
 BLOCK = 1600  # 0.1 s
@@ -146,6 +150,7 @@ class Voice:
         self.lock = threading.Lock()
         self.whisper = self.piper = self.vosk = self.tts = None
         self.spoke = 0.0
+        self.barge = 0
         self.used = time.time()
         threading.Thread(target=self.run, daemon=True).start()
         threading.Thread(target=self.unload_loop, daemon=True).start()
@@ -197,6 +202,18 @@ class Voice:
                 self.recording.put(block)
                 continue
             self.ring.append(block)
+            if self.speaking.is_set() and BARGE_IN and not self.paused():
+                loud = float(np.sqrt(np.mean(block.astype(np.float32) ** 2))) > max(6 * floor, BARGE_LOUD)
+                self.barge = self.barge + 1 if loud else 0
+                if self.barge >= BARGE_BLOCKS:  # the user is talking over it: stop, and take what they say
+                    self.barge, rec = 0, None
+                    self.stop_speaking.set()
+                    q, pre = queue.Queue(), list(self.ring)[-BARGE_BLOCKS:]
+                    for b in pre:
+                        q.put(b)
+                    self.recording = q
+                    threading.Thread(target=lambda: self.on_heard(self.listen(q)), daemon=True).start()
+                continue
             if not self.wake_on or self.speaking.is_set() or self.paused():
                 rec = None  # start fresh afterwards
                 continue
@@ -339,20 +356,21 @@ class Voice:
             self.tts = tts
         return self.tts
 
-    def say(self, text, wait=False):
-        """Reads text aloud, sentence by sentence (the first starts as soon as it's ready). Stops on shut_up()."""
+    def say(self, text, wait=False, then=None):
+        """Reads text aloud, sentence by sentence (the first starts as soon as it's ready). Stops on shut_up().
+        then(): called once it has finished speaking (not if it was stopped or talked over)."""
         text = spoken(text)
         if not text:
             return
         self.shut_up()
         self.stop_speaking.clear()
         self.speaking.set()
-        t = threading.Thread(target=self._say, args=(text,), daemon=True)
+        t = threading.Thread(target=self._say, args=(text, then), daemon=True)
         t.start()
         if wait:
             t.join()
 
-    def _say(self, text):
+    def _say(self, text, then=None):
         import sounddevice as sd
         ready = queue.Queue()
 
@@ -380,6 +398,8 @@ class Voice:
         finally:
             time.sleep(0.3)  # the room's echo dies down before the wake word listens again
             self.speaking.clear()
+        if then and not self.stop_speaking.is_set():
+            then()
 
     def shut_up(self):
         if self.speaking.is_set():

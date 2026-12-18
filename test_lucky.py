@@ -60,6 +60,12 @@ settings.AUDIT = Path(tempfile.mkdtemp()) / "audit.jsonl"  # the self-check's ac
 settings.MEMORY_DB = Path(tempfile.mkdtemp()) / "memory" / "memory.db"  # nor its memories in the real store
 settings.TASKS_DB = settings.MEMORY_DB.with_name("tasks.db")  # nor tasks and reminders
 settings.REMINDERS = settings.MEMORY_DB.parent.parent / "reminders.json"
+# Never the owner's accounts: no real sign-in or token is visible to any test (each fakes its own service).
+connectors.GOOGLE_TOKEN = Path(tempfile.mkdtemp()) / "no-google-token.json"
+for k in ("GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "GITHUB_TOKEN", "NOTION_TOKEN", "TODOIST_TOKEN", "HOME_ASSISTANT_TOKEN"):
+    if hasattr(settings, k):
+        setattr(settings, k, "")
+settings.MCP_SERVERS = {}
 
 with tempfile.TemporaryDirectory() as tmp:
     tmp = Path(tmp)
@@ -815,7 +821,8 @@ settings.ONLINE = True
 assert set(permissions.RISK) == set(registry.FUNCS) and lucky.ACTIONS == {
     "open_item", "open_app", "open_website", "close_app", "move_item", "create_folder", "write_file", "edit_file",
     "run_command", "recycle_item", "send_message", "call", "telegram_download", "pc_controls", "remind_me", "remember",
-    "forget_memory", "add_task", "change_task", "use_window", "email_reply_draft", "event_proposal", "mcp_call"}
+    "forget_memory", "add_task", "change_task", "use_window", "email_reply_draft", "event_proposal", "mcp_call",
+    "send_draft", "add_event", "todoist_add", "automation", "study", "business", "workspace", "skill", "dictate", "meeting", "home"}
 assert lucky.record(["a: ok"], ["b (denied)"]) == "\n\n⟨done: a: ok; not done: b (denied)⟩"
 assert lucky.record([], ["b (denied)"]) == "\n\n⟨nothing was done this turn: b (denied)⟩"
 assert lucky.RECORD.search("x" + lucky.record([], ["b (denied)"])) and lucky.RECORD.search("x" + lucky.record(["a"], ["b"]))
@@ -2489,6 +2496,543 @@ plans.PLANNER, workflows.COMPOSE, permissions.CONFIRM = real_planner_d, real_com
 connectors.google, connectors.connected, connectors.call = real_google_d, real_connected_d, real_call
 for k, v in real_creds.items():
     setattr(settings, k, v) if v is not None else delattr(settings, k)
+
+# ---- v2.2: sending LuckyLook's own drafts (off unless GOOGLE_WRITE; each after Allow) ----
+import automations  # noqa: E402
+import browser  # noqa: E402
+import dev  # noqa: E402
+import drafts  # noqa: E402
+posted = []
+real_post, real_gtok, real_google_s, real_connected_s = connectors.google_post, connectors.google_token, connectors.google, connectors.connected
+connectors.google_post = lambda path, data: (posted.append((path, data)), {"id": "m1"})[1]
+connectors.google_token = lambda: "t"
+connectors.connected = lambda service: service == "google"
+connectors._access["scope"] = "https://www.googleapis.com/auth/gmail.send https://www.googleapis.com/auth/calendar.events"
+connectors.google = lambda path, **q: {"messages": [{"id": "x", "threadId": "th9"}]}
+draft = plans.out_dir() / "Re hello.eml"
+plans.out_dir().mkdir(parents=True, exist_ok=True)
+from email.message import EmailMessage  # noqa: E402
+msg = EmailMessage()
+msg["To"], msg["Subject"], msg["X-Unsent"], msg["In-Reply-To"] = "priya@example.com", "Re: hello", "1", "<abc@x>"
+msg.set_content("Two years works.")
+draft.write_bytes(msg.as_bytes())
+assert "turned off" in execution.run_tool("send_draft", {"path": str(draft)}) and not posted
+settings.GOOGLE_WRITE = True
+permissions.CONFIRM = lambda text: (cards.append(text), False)[1]
+cards.clear()
+r = execution.run_tool("send_draft", {"path": str(draft)})
+assert r.status == "denied" and not posted and "priya@example.com" in cards[0] and "Two years works." in cards[0], (r, cards)
+permissions.CONFIRM = lambda text: True
+r = execution.run_tool("send_draft", {"path": str(draft)})
+assert r.status == "allowed" and posted[0][0].endswith("messages/send") and posted[0][1]["threadId"] == "th9", (r, posted)
+sent = email_lib.message_from_bytes(b64.urlsafe_b64decode(posted[0][1]["raw"]))
+assert sent["To"] == "priya@example.com" and sent["X-Unsent"] is None
+with tempfile.TemporaryDirectory() as t8:  # only drafts LuckyLook saved in its own folder
+    Path(t8, "x.eml").write_bytes(msg.as_bytes())
+    assert "only drafts in LuckyLook" in execution.run_tool("send_draft", {"path": str(Path(t8, "x.eml"))})
+connectors._access["scope"] = "https://www.googleapis.com/auth/gmail.readonly"
+assert "sign in again" in execution.run_tool("send_draft", {"path": str(draft)})
+connectors._access["scope"] = "https://www.googleapis.com/auth/calendar.events"
+posted.clear()
+ics = plans.out_dir() / "Sync 2026-12-22.ics"
+connectors.connected = lambda service: False  # (no clash check: offline proposal)
+assert execution.run_tool("event_proposal", {"title": "Sync, weekly", "start": "2026-12-22 15:00", "minutes": 30,
+                                             "attendees": "a@example.com", "path": str(ics)}).status == "allowed"
+connectors.connected = lambda service: service == "google"
+r = execution.run_tool("add_event", {"path": str(ics)})
+assert r.status == "allowed" and posted[0][0].endswith("sendUpdates=none") and posted[0][1]["summary"] == "Sync, weekly", (r, posted)
+assert posted[0][1]["attendees"] == [{"email": "a@example.com"}]
+start = datetime.datetime.fromisoformat(posted[0][1]["start"]["dateTime"])
+assert start.astimezone().strftime("%Y-%m-%d %H:%M") == "2026-12-22 15:00" and (datetime.datetime.fromisoformat(
+    posted[0][1]["end"]["dateTime"]) - start).seconds == 1800
+settings.GOOGLE_WRITE = False
+connectors.google_post, connectors.google_token, connectors.google, connectors.connected = real_post, real_gtok, real_google_s, real_connected_s
+connectors._access.clear()
+assert "send_draft" not in {s["function"]["name"] for s in registry.SCHEMAS}  # hidden from the model while off
+
+# ---- v2.2: Todoist (read, and add after Allow) ----
+real_call_t = connectors.call
+settings.TODOIST_TOKEN = "x"
+got_t = []
+connectors.call = lambda url, headers=None, data=None: (got_t.append((url, data)), {"results": [
+    {"content": "Pay rent", "due": {"string": "today"}, "priority": 4}]} if data is None else {"id": "9", "due": {"string": "tomorrow"}})[1]
+out = execution.run_tool("todoist", {})
+assert out.status == "ok" and "Pay rent (due today) [p1]" in out and "filter?query=today" in got_t[0][0], out
+permissions.CONFIRM = lambda text: False
+assert execution.run_tool("todoist_add", {"content": "Call mom", "due": "tomorrow"}).status == "denied" and len(got_t) == 1
+permissions.CONFIRM = lambda text: True
+r = execution.run_tool("todoist_add", {"content": "Call mom", "due": "tomorrow"})
+assert r.status == "allowed" and got_t[1][1] == {"content": "Call mom", "due_string": "tomorrow"}, r
+settings.ONLINE = False
+assert execution.run_tool("todoist", {}).status == "offline" and "off" in execution.run_tool("todoist_add", {"content": "x"})
+settings.ONLINE = True
+connectors.call = real_call_t
+settings.TODOIST_TOKEN = ""
+
+# ---- v2.2: automations (opt-in, Allow to add, rate-limited, every run kept) ----
+said_a = []
+real_notify_a = automations.NOTIFY
+automations.NOTIFY = said_a.append
+assert "start with one of" in automations.automation("add", "whenever:x", "notify:hi")
+assert "program file" in automations.automation("add", "app:code", "notify:hi")
+assert "1 to 99" in automations.automation("add", "battery:150", "notify:hi")
+permissions.CONFIRM = lambda text: False
+assert automations.automation("add", "app:Code.exe", "notify:Open the docs") == permissions.NO and not automations.rows()
+permissions.CONFIRM = lambda text: True
+r = execution.run_tool("automation", {"action": "add", "when": "app:Code.exe", "then": "notify:Open the docs", "name": "dev"})
+assert r.status == "ok" and "#1" in r, r
+automations.on_event("foreground", {"exe": "code.exe"})
+automations.on_event("foreground", {"exe": "code.exe"})  # (same app again: not a new opening)
+time.sleep(0.3)
+assert said_a == ["dev: Open the docs"], said_a
+automations.on_event("foreground", {"exe": "explorer.exe"})
+for _ in range(8):  # more openings than RATE allows in an hour
+    automations.on_event("foreground", {"exe": "code.exe"})
+    time.sleep(0.05)
+    automations.on_event("foreground", {"exe": "explorer.exe"})
+time.sleep(0.5)
+assert len(said_a) == automations.RATE and "limited" in "\n".join(automations.history(1)), (len(said_a), automations.history(1))
+with tempfile.TemporaryDirectory() as t9:
+    automations.automation("add", f"files:{t9}", "notify:New download", "downloads")
+    automations.automation("add", "battery:20", "notify:Plug in", "battery")
+    automations.automation("add", "daily:09:30", "briefing", "morning")
+    said_a.clear()
+    automations.look()
+    Path(t9, "a.crdownload").write_text("x")  # (still downloading: not yet)
+    automations.look()
+    assert said_a == []
+    Path(t9, "report.pdf").write_text("x")
+    automations.look()
+    assert said_a == ["downloads: New download"], said_a
+    automations.on_event("power", {"on_ac": False, "battery_pct": 25})
+    automations.on_event("power", {"on_ac": False, "battery_pct": 19})
+    automations.on_event("power", {"on_ac": False, "battery_pct": 18})  # once until charged above it again
+    time.sleep(0.3)
+    assert said_a.count("battery: Plug in") == 1, said_a
+    real_line = today.summary_line
+    today.summary_line = lambda: "1 to-do due"
+    automations.look(datetime.datetime(2026, 12, 19, 9, 30))
+    automations.look(datetime.datetime(2026, 12, 19, 9, 30, 40))  # same minute: once
+    today.summary_line = real_line
+    assert said_a.count("1 to-do due") == 1, said_a
+    assert "Removed" in automations.automation("remove", id=2) and "is off" in automations.automation("off", id=3)
+    assert "(off)" in automations.automation("list") and "downloads" not in automations.automation("list")
+assert "Ran #1 as a test: ok" in automations.automation("test", id=1)
+assert router.route("show my automations") == ("automation", {"action": "list"}, None)
+automations.NOTIFY = real_notify_a
+for aid in [r[0] for r in automations.rows()]:
+    automations.automation("remove", id=aid)
+
+# ---- v2.2/v2.3: project context and the code helper (git read-only; tests through run_command's Allow) ----
+with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as t10:
+    Path(t10, "app.py").write_text("def greet():\n    return 'hi'\n")
+    Path(t10, "test_app.py").write_text("import app\nassert app.greet() == 'hi'\n")
+    for cmd in (["init", "-q"], ["add", "app.py"], ["-c", "user.email=t@example.com", "-c", "user.name=t", "commit", "-qm", "first"]):
+        subprocess.run(["git", "-C", t10, *cmd], capture_output=True)
+    Path(t10, "notes.md").write_text("greet more people")
+    assert "Added the project Demo" in today.add_project("Demo", t10)
+    tasks.add_task("Ship the demo", project="Demo")
+    out = execution.run_tool("project", {"name": "demo"})
+    assert out.status == "ok" and "Git: " in out and "first" in out and "Ship the demo" in out, out
+    assert "app.py:1:def greet" in dev.code("search", "Demo", "def greet") and "notes.md:1" in dev.code("search", "Demo", "greet more")
+    assert "first" in dev.code("show", "Demo", "HEAD") and "commit id" in dev.code("show", "Demo", "; rm -rf")
+    assert dev.test_command(t10) == "python test_app.py"
+    permissions.CONFIRM = lambda text: (cards.append(text), False)[1]
+    cards.clear()
+    assert "NOT DONE" in dev.code("test", "Demo") and "python test_app.py" in cards[0], cards
+    assert router.route("where was I on Demo") == ("project", {"name": "Demo"}, None)
+    today.remove_project("Demo")
+
+# ---- v2.2: LuckyLook's browser reads only public pages; offline means nothing ----
+assert browser.public("http://127.0.0.1:11434/") and browser.public("file:///C:/x") and not browser.public("https://example.com/")
+settings.ONLINE = False
+assert execution.run_tool("browser", {"action": "tabs"}) == permissions.OFFLINE
+settings.ONLINE = True
+permissions.CONFIRM = real_confirm
+
+# ---- v2.3: knowledge links between memories, names and to-dos ----
+import business  # noqa: E402
+import study  # noqa: E402
+permissions.CONFIRM = lambda text: True
+r1 = memory.remember("Priya leads the Acme renewal", about="Priya, Acme")
+r2 = memory.remember("Acme pays invoices in 30 days", about="Acme")
+memory.remember("Priya prefers calls after 4pm", kind="preference", about="Priya")
+assert "about Priya, Acme" in r1, r1
+k = memory.knowledge("acme")
+assert "Acme pays invoices" in k and "Priya leads" in k and "Connected: Priya" in k, k
+mid = int(re.search(r"#(\d+)", r2)[1])
+got = [c for _, _, c, _ in memory.recall("when does acme pay?")]
+assert "Acme pays invoices in 30 days" in got, got
+memory.forget_memory(mid)
+with closing(memory.connect()) as con:
+    assert not con.execute("select 1 from mem_about where mem_id = ?", (mid,)).fetchone()  # links go with the memory
+assert "Nothing saved about Nobody" in memory.knowledge("Nobody")
+
+# ---- v2.3: the window in front goes with "this error"-type questions only; private ones stay private ----
+assert agent.DEICTIC.search("what does this error mean") and not agent.DEICTIC.search("what is a VPN")
+real_last = dict(pc_events.LAST)
+pc_events.LAST.update(hwnd=None, exe="")
+assert pc_events.in_front() == ""
+settings.PRIVATE_WINDOWS, real_pw = ["*"], settings.PRIVATE_WINDOWS
+pc_events.LAST.update(hwnd=ctypes.windll.user32.GetDesktopWindow(), exe="explorer.exe")
+assert pc_events.in_front() in ("a private window", "explorer.exe"), pc_events.in_front()
+settings.PRIVATE_WINDOWS = real_pw
+pc_events.LAST.clear()
+pc_events.LAST.update(real_last)
+
+# ---- v2.3: study cards (SM-2) ----
+assert study.schedule(2.5, 0, 0, 4) == (2.5, 1, 1) and study.schedule(2.5, 1, 1, 4) == (2.5, 6, 2)
+assert study.schedule(2.5, 6, 2, 5) == (2.6, 15, 3) and study.schedule(2.5, 6, 2, 0) == (2.3, 1, 0)
+assert "Added" in execution.run_tool("study", {"action": "add", "deck": "Physics", "front": "F = ?", "back": "m·a"})
+q = execution.run_tool("study", {"action": "quiz", "deck": "physics"})
+cid = int(re.search(r"Card (\d+)", q)[1])
+assert "F = ?" in q and "m·a" not in q, q
+assert "next on" in study.study("answer", card=cid, answer="good") and "Nothing due in Physics; next on" in study.study("quiz", "Physics")
+assert "1 cards, 0 due today, 1 learned" in study.study("progress", "Physics")
+real_compose_s = workflows.COMPOSE
+workflows.COMPOSE = lambda instr, src: 'Sure: [{"front": "Ohm\'s law?", "back": "V = IR"}, {"front": "Unit of charge?", "back": "coulomb"}]'
+with tempfile.TemporaryDirectory() as t11:
+    Path(t11, "notes.txt").write_text("Ohm's law: V = IR. Charge is measured in coulombs.")
+    out = study.study("make", "Physics", path=str(Path(t11, "notes.txt")), count=2)
+assert "Made 2 cards" in out and "V = IR" in out, out
+workflows.COMPOSE = real_compose_s
+assert "Physics: 3 cards" in study.study("decks")
+
+# ---- v2.3: quotations and invoices (totals worked out here; the document asks Allow) ----
+assert business.parse_items("Website design: 25,000; Hosting x2: 3000") == [("Website design", 1, 25000.0), ("Hosting", 2, 3000.0)]
+assert "isn't a saved client" in business.business("invoice", "Acme", "Logo: 5000")
+assert "Saved the client" in business.business("add_client", "Acme", email="ap@acme.example")
+settings.BUSINESS = {"name": "Lucky Web", "tax": 18}
+cards.clear()
+permissions.CONFIRM = lambda text: (cards.append(text), True)[1]
+out = execution.run_tool("business", {"action": "invoice", "client": "acme", "items": "Website design: 25000; Hosting x2: 3000"})
+assert out.status == "ok" and "INV-" in out and "₹36,580.00" in out, out
+assert "Subtotal:** ₹31,000.00" in cards[0] and "GST (18%):** ₹5,580.00" in cards[0], cards[0]
+inv = re.search(r"(INV-\d{4}-\d{3})", out)[1]
+assert Path(re.search(r"— (.+\.docx)", out)[1]).exists()
+assert inv in business.business("unpaid") and "Marked" in business.business("paid", number=inv) and business.business("unpaid") == "No unpaid invoices."
+permissions.CONFIRM = lambda text: False
+assert execution.run_tool("business", {"action": "quote", "client": "Acme", "items": "Audit: 9000"}).status == "denied"
+assert "QUO-" not in business.business("list")  # (a denied document isn't recorded)
+del settings.BUSINESS
+permissions.CONFIRM = real_confirm
+
+# ---- v2.4: documents LuckyLook wrote keep their source; the editor edits it and makes the file again ----
+import skills  # noqa: E402
+import workspace  # noqa: E402
+permissions.CONFIRM = lambda text: True
+doc = plans.out_dir() / "Launch plan.docx"
+assert execution.run_tool("write_file", {"path": str(doc), "text": "# Launch\n- Week 1: site"}).status == "allowed"
+assert workspace.source_of(doc).read_text(encoding="utf-8").startswith("# Launch")
+assert any(d["name"] == "Launch plan.docx" for d in workspace.documents())
+d = workspace.open_doc(str(doc))
+assert d["editable"] and "Week 1" in d["text"] and d["source"].startswith("# Launch"), d
+binned = []
+real_bin_w, tools_actions.to_recycle_bin = tools_actions.to_recycle_bin, lambda p: (binned.append(p), os.remove(p), False)[2]
+r = workspace.save_doc(str(doc), "# Launch\n- Week 1: site\n- Week 2: ads")
+assert r.get("ok") and binned == [str(doc)] and "Week 2" in workspace.open_doc(str(doc))["text"], r
+tools_actions.to_recycle_bin = real_bin_w
+with tempfile.TemporaryDirectory() as t12:
+    Path(t12, "x.md").write_text("x")
+    assert "only documents in LuckyLook" in workspace.open_doc(str(Path(t12, "x.md")))["error"]
+    assert "only documents in LuckyLook" in workspace.save_doc(str(Path(t12, "x.md")), "y")["error"]
+
+# ---- v2.4: a workspace opens its apps, folders and pages after one Allow ----
+opened = []
+real_funcs_w = {k: registry.FUNCS[k] for k in ("open_app", "open_item", "open_website")}
+def opener(kind):
+    def go(**a):
+        opened.append((kind, a))
+        return "opened" if permissions.CONFIRM(f"open {a}") else permissions.NO
+    go.__name__ = kind
+    return go
+registry.FUNCS.update(open_app=lambda name: opener("app")(name=name), open_item=lambda path: opener("item")(path=path),
+                      open_website=lambda url, search="": opener("web")(url=url))
+assert "Saved the workspace dev" in workspace.workspace("save", "dev", "Code; C:\\Windows; localhost:3000")
+cards.clear()
+permissions.CONFIRM = lambda text: (cards.append(text), True)[1]
+out = execution.run_tool("workspace", {"action": "start", "name": "DEV"})
+assert out.status == "ok" and len(cards) == 1 and [k for k, _ in opened] == ["app", "item", "web"], (out, cards, opened)
+assert opened[2][1]["url"] == "https://localhost:3000"
+permissions.CONFIRM = lambda text: False
+opened.clear()
+assert execution.run_tool("workspace", {"action": "start", "name": "dev"}).status == "denied" and not opened
+registry.FUNCS.update(real_funcs_w)
+assert router.route("start my dev workspace") == ("workspace", {"action": "start", "name": "dev"}, None)
+
+# ---- v2.4: one search across files, memories and to-dos (accounts only when connected and online) ----
+real_ff, real_sc = tools_local.find_files, tools_local.search_content
+tools_local.find_files = lambda name="", limit=5, **k: f"D:\\Deals\\{name}.pdf"
+tools_local.search_content = lambda q, limit=5: "no matches"
+permissions.CONFIRM = lambda text: True
+memory.remember("The Zephyr deal closes in March", about="Zephyr")
+tasks.add_task("Send Zephyr the contract")
+out = workspace.search_everywhere("zephyr")
+assert "## Files by name" in out and "Zephyr deal closes" in out and "Send Zephyr the contract" in out and "Gmail" not in out, out
+assert "Inside documents" not in out  # (an empty section isn't shown)
+tools_local.find_files, tools_local.search_content = real_ff, real_sc
+
+# ---- v2.4/v3.0: skills are saved plans: checked again, shown, approved; shared files are signed ----
+skill_plan = plan_of(("todo", "list_tasks", {}, []), ("c", "compose", {"instruction": "a short note of my to-dos"}, ["todo"]),
+                     ("w", "write_file", {"path": str(plans.out_dir() / "todo note.md"), "text": {"output_ref": "c"}}, ["c"]))
+assert plans.validate(skill_plan, "write a note of my to-dos")[0] == []
+with closing(tasks.connect()) as con:
+    con.execute("insert into workflows(template, target, goal, status, created, updated) values ('plan', ?, ?, 'succeeded', ?, ?)",
+                (json.dumps(skill_plan), "write a note of my to-dos", tasks.now_text(), tasks.now_text()))
+assert "Saved the skill" in skills.skill("save", "todo note") and "todo note" in skills.skill("list")
+cards.clear()
+permissions.CONFIRM = lambda text: (cards.append(text), False)[1]
+assert execution.run_tool("skill", {"action": "run", "name": "Todo Note"}).status == "denied" and "list tasks" in cards[0].lower(), cards
+permissions.CONFIRM = lambda text: True
+out = skills.skill("export", "todo note")
+skill_file = plans.out_dir() / "todo note.luckyskill"
+assert "signed by this PC" in out and skill_file.exists(), out
+data = json.loads(skill_file.read_text(encoding="utf-8"))
+assert skills.signer(data) == "this PC"
+data["plan"]["steps"][2]["args"]["path"] = "C:\\Windows\\evil.md"  # tampered: the signature no longer fits
+assert skills.signer(data) == ""
+skills.skill("remove", "todo note")
+cards.clear()
+permissions.CONFIRM = lambda text: (cards.append(text), True)[1]
+assert "Imported the skill todo note (signed by this PC)" in skills.skill("import", path=str(skill_file)) and "Signed by this PC" in cards[0]
+tampered = plans.out_dir() / "tampered.luckyskill"
+data["plan"]["steps"][2]["args"]["path"] = str(plans.out_dir() / "other.md")
+tampered.write_text(json.dumps(data), encoding="utf-8")
+cards.clear()
+assert "unsigned" in skills.skill("import", path=str(tampered)) and "NOT SIGNED BY ANYONE YOU TRUST" in cards[0]
+evil = dict(data, plan=plan_of(("x", "run_command", {"command": "del *"}, [])))
+tampered.write_text(json.dumps(evil), encoding="utf-8")
+assert skills.skill("import", path=str(tampered)).startswith("refused")
+permissions.CONFIRM = real_confirm
+
+# ---- v2.5: barge-in (off by default), follow-up listening, transcripts, dictation, meetings ----
+import media  # noqa: E402
+import wave  # noqa: E402
+assert "dictate" not in {x["function"]["name"] for x in registry.SCHEMAS} and "meeting" not in {x["function"]["name"] for x in registry.SCHEMAS}
+assert router.route("dictate") == ("dictate", {}, None) and router.route("stop the meeting recording") == ("meeting", {"action": "stop"}, None)
+if (voice.MODELS / "piper").exists():
+    said_v = []
+    vb = voice.Voice(on_heard=said_v.append)
+
+    def speech_b(text):
+        import piper
+        a = np.concatenate([c.audio_int16_array for c in vb.voice().synthesize(
+            text, syn_config=piper.SynthesisConfig(noise_scale=0.0, noise_w_scale=0.0))])
+        return a[np.linspace(0, len(a) - 1, int(len(a) * 16000 / 22050)).astype(int)]
+    for on in (False, True):
+        voice.BARGE_IN = on
+        vb.speaking.set()
+        vb.stop_speaking.clear()
+        for b in blocks(np.concatenate([quiet(0.5), speech_b("Stop. What about tomorrow?") * 3, quiet(2)])):
+            vb.blocks.put(b)
+            time.sleep(0.02)
+        t = time.time()
+        while on and not said_v and time.time() - t < 60:
+            time.sleep(0.25)
+        time.sleep(0.5)
+        assert vb.stop_speaking.is_set() == on and bool(said_v) == on, (on, said_v)
+        vb.speaking.clear()
+    assert "tomorrow" in said_v[0].lower(), said_v
+    voice.BARGE_IN = False
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as t13:
+        wav = Path(t13, "voice note.wav")
+        with wave.open(str(wav), "wb") as w:
+            w.setnchannels(1), w.setsampwidth(2), w.setframerate(16000)
+            w.writeframes(np.concatenate([quiet(0.5), speech_b("The pricing meeting moved to Friday."), quiet(0.5)]).tobytes())
+        real_db_m, indexer.DB = indexer.DB, Path(t13, "index.db")
+        with closing(indexer.connect()) as con:
+            con.execute("insert into files(path, name, ext, size, mtime, seen) values (?,?,?,?,?,?)", (str(wav), wav.name, ".wav", 1, 1, 1))
+            con.commit()
+        media.VOICE = vb
+        out = media.transcribe(str(wav))
+        assert "pricing" in out.lower() and "now searchable" in out, out
+        with closing(sqlite3.connect(indexer.DB)) as con:
+            assert con.execute("select count(*) from content where content match 'friday'").fetchone()[0] == 1
+        indexer.DB = real_db_m
+    assert media.transcribe("C:\\x.txt").startswith("error")
+# a spoken answer is followed by a few seconds of listening, without the wake word
+got_f = []
+fake_l = types.SimpleNamespace(voice=types.SimpleNamespace(recording=None, record=lambda give_up: "and tomorrow?"),
+                               js=lambda w, code: got_f.append(code), heard=lambda text: got_f.append(("heard", text)),
+                               listen_where="popup")
+real_mode_f, modes.CURRENT = modes.CURRENT, "balanced"
+lucky.Lucky.follow_up(fake_l, "app")
+assert ("heard", "and tomorrow?") in got_f and fake_l.listen_where == "app", got_f
+fake_l.voice.record = lambda give_up: ""
+got_f.clear()
+lucky.Lucky.follow_up(fake_l, "app")
+assert got_f == ["LL.listening(true)", "LL.listening(false)"], got_f
+modes.CURRENT = "gaming"
+got_f.clear()
+lucky.Lucky.follow_up(fake_l, "app")
+assert got_f == []  # not while gaming
+modes.CURRENT = real_mode_f
+# dictation: one Allow showing the words; never into a private window
+real_voice_m, real_last_m = media.VOICE, dict(pc_events.LAST)
+media.VOICE = types.SimpleNamespace(record=lambda give_up: "Dear team, the launch is on Friday.")
+pc_events.LAST.update(hwnd=ctypes.windll.user32.GetDesktopWindow(), exe="notepad.exe")
+real_front, pc_events.in_front = pc_events.in_front, lambda: "notepad.exe — notes.txt - Notepad"
+typed_m = []
+real_keys_to, desktop.keys_to = desktop.keys_to, lambda h, text: (typed_m.append(text), True)[1]
+real_fg = ctypes.windll.user32.SetForegroundWindow
+cards.clear()
+permissions.CONFIRM = lambda text: (cards.append(text), False)[1]
+assert execution.run_tool("dictate", {}).status == "denied" and not typed_m and "launch is on Friday" in cards[0]
+permissions.CONFIRM = lambda text: True
+r = execution.run_tool("dictate", {})
+assert r.status == "allowed" and typed_m == ["Dear team, the launch is on Friday."], r
+pc_events.in_front = lambda: "a private window"
+assert "not a private one" in execution.run_tool("dictate", {})
+desktop.keys_to, pc_events.in_front = real_keys_to, real_front
+pc_events.LAST.clear()
+pc_events.LAST.update(real_last_m)
+# a meeting: asked first, recorded, transcribed and summarised into a note; the audio isn't kept
+fake_v = types.SimpleNamespace(recording=None, shut_up=lambda: None, open=lambda: None,
+                               listen_done=lambda q: setattr(fake_v, "recording", None),
+                               transcribe=lambda audio: f"{len(audio)} samples: Asha will send the deck by Monday.")
+media.VOICE = fake_v
+permissions.CONFIRM = lambda text: False
+assert execution.run_tool("meeting", {"action": "start"}).status == "denied" and fake_v.recording is None
+permissions.CONFIRM = lambda text: True
+assert "Recording the meeting" in execution.run_tool("meeting", {"action": "start"}) and fake_v.recording is not None
+for _ in range(20):
+    fake_v.recording.put(np.zeros(1600, np.int16))
+time.sleep(1)
+assert "Recording since" in media.meeting("status")
+real_compose_m = workflows.COMPOSE
+workflows.COMPOSE = lambda instr, src: "Summary: deck review.\n\nAction items:\n- Asha: send the deck by Monday"
+out = execution.run_tool("meeting", {"action": "stop"})
+workflows.COMPOSE = real_compose_m
+note_m = re.search(r"saved to (.+\.md)", out)[1]
+assert "Asha: send the deck" in out and "32000 samples" in Path(note_m).read_text(encoding="utf-8"), out
+assert media.meeting("status") == "Not recording a meeting." and not list(plans.out_dir().glob("*.wav"))
+media.VOICE = real_voice_m
+# screen regions and similar pictures (no real screenshot here)
+assert "region is" in tools_local.look_at_screen("x", region="middle")
+real_last_w = dict(pc_events.LAST)
+pc_events.LAST.update(hwnd=None, exe="")
+assert "can't tell which window" in tools_local.look_at_screen("x", region="window")
+pc_events.LAST.update(real_last_w)
+real_look, real_meaning = tools_local.look_at_image, tools_local.search_meaning
+tools_local.look_at_image = lambda path, question="": "A red car by a beach."
+tools_local.search_meaning = lambda q, limit=10: "D:\\Photos\\beach car.jpg (0.81)\nD:\\Docs\\cars.pdf (0.7)\nD:\\Photos\\a.jpg (0.6)"
+with tempfile.TemporaryDirectory() as t14:
+    Path(t14, "a.jpg").write_bytes(b"x")
+    out = media.similar_images(str(Path(t14, "a.jpg")))
+assert "beach car.jpg" in out and "cars.pdf" not in out, out
+tools_local.look_at_image, tools_local.search_meaning = real_look, real_meaning
+permissions.CONFIRM = real_confirm
+
+# ---- v3.0: the phone companion (Saved Messages): answers "lucky …", actions only with the right code ----
+import backup  # noqa: E402
+import phone  # noqa: E402
+sent_p = []
+real_send_p, phone.send = phone.send, sent_p.append
+real_ask_p = phone.ASK
+phone.handle("hello there")  # not for LuckyLook
+assert sent_p == []
+phone.ASK = lambda q: phone.remote_answer(q, lambda x: "remote: " + str(permissions.CONFIRM(f"delete {x}")))
+got_p = []
+th = threading.Thread(target=lambda: phone.handle("Lucky, old.log"))
+th.start()
+t = time.time()
+while not sent_p and time.time() - t < 5:
+    time.sleep(0.05)
+code = re.search(r"yes (\d{4})", sent_p[0])[1]
+assert "May I delete old.log" in sent_p[0]
+phone.handle("yes 0000" if code != "0000" else "yes 0001")  # a wrong code approves nothing
+time.sleep(0.2)
+assert th.is_alive() and "No request is waiting" in sent_p[-1]
+phone.handle(f"YES {code}")
+th.join(5)
+assert sent_p[-1] == "remote: True", sent_p
+assert permissions.CONFIRM is real_confirm  # (the phone's card is only for its own question)
+sent_p.clear()
+phone.CODE_SECONDS, real_code_s = 0.5, phone.CODE_SECONDS
+phone.handle("lucky remove it")  # no answer: Deny
+phone.CODE_SECONDS = real_code_s
+assert sent_p[-1] == "remote: False", sent_p
+sent_p.clear()
+phone.handle("lucky status")
+assert sent_p[0].startswith("Status at") and "mode:" in sent_p[0], sent_p
+phone._state["times"] = [time.time()] * phone.PER_HOUR
+phone.handle("lucky what time is it")
+assert "my limit" in sent_p[-1]
+phone._state["times"] = []
+phone.send, phone.ASK = real_send_p, real_ask_p
+
+# ---- v3.0: encrypted backup and restore ----
+with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as t15:
+    real_prefs_b, backup.PREFS = backup.PREFS, Path(t15, "prefs.json")
+    backup.PREFS.write_text('{"speak": false}')
+    real_rounds, backup.ROUNDS = backup.ROUNDS, 1000  # (fast here; 600,000 for real)
+    bk = Path(t15, "sync", "x.llbackup")
+    try:
+        backup.make(bk, "short")
+        raise AssertionError("a short passphrase was accepted")
+    except ValueError:
+        pass
+    assert set(backup.make(bk, "correct horse battery")) == {"memory.db", "tasks.db", "prefs.json"}
+    raw = bk.read_bytes()
+    assert b"Zephyr" not in raw and b"speak" not in raw  # encrypted
+    for bad_pass, bad_raw in (("wrong passphrase!", raw), ("correct horse battery", raw[:-1] + bytes([raw[-1] ^ 1]))):
+        bk.write_bytes(bad_raw)
+        try:
+            backup.restore(bk, bad_pass)
+            raise AssertionError("restored with a wrong passphrase or a changed file")
+        except ValueError as e:
+            assert "wrong passphrase" in str(e)
+    bk.write_bytes(raw)
+    memory.remember("Restore test marker")
+    backup.PREFS.write_text('{"speak": true}')
+    assert set(backup.restore(bk, "correct horse battery")) == {"memory.db", "tasks.db", "prefs.json"}
+    assert "Restore test marker" not in [m["content"] for m in memory.listing()] and "Zephyr deal" in " ".join(m["content"] for m in memory.listing())
+    assert backup.PREFS.read_text() == '{"speak": false}' and Path(str(settings.MEMORY_DB) + ".before-restore").exists()
+    backup.PREFS, backup.ROUNDS = real_prefs_b, real_rounds
+
+# ---- v3.0: smart home (Home Assistant): list freely, switch after Allow, never locks ----
+settings.HOME_ASSISTANT_URL, settings.HOME_ASSISTANT_TOKEN = "http://ha.local:8123", "x"
+ha_calls = []
+STATES = [{"entity_id": "light.desk", "state": "off", "attributes": {"friendly_name": "Desk lamp"}},
+          {"entity_id": "lock.front_door", "state": "locked", "attributes": {"friendly_name": "Front door"}},
+          {"entity_id": "sensor.room_temp", "state": "24", "attributes": {"friendly_name": "Room", "unit_of_measurement": "°C"}}]
+real_ha = connectors.home_call
+connectors.home_call = lambda path, data=None: (ha_calls.append((path, data)), STATES if path == "states" else
+                                                {"state": "on"} if path.startswith("states/") else [])[1]
+out = execution.run_tool("home", {"action": "list"})
+assert "Desk lamp (light.desk): off" in out and "Room (sensor.room_temp): 24 °C" in out, out
+permissions.CONFIRM = lambda text: False
+assert execution.run_tool("home", {"action": "on", "device": "desk lamp"}).status == "denied" and not any(p.startswith("services") for p, _ in ha_calls)
+permissions.CONFIRM = lambda text: True
+r = execution.run_tool("home", {"action": "set", "device": "desk", "value": "40"})
+assert "it's now on" in r and ("services/light/turn_on", {"entity_id": "light.desk", "brightness_pct": 40}) in ha_calls, (r, ha_calls)
+assert execution.run_tool("home", {"action": "off", "device": "front door"}).startswith("refused")
+connectors.home_call = real_ha
+settings.HOME_ASSISTANT_URL, settings.HOME_ASSISTANT_TOKEN = "", ""
+
+# ---- v3.0: the skill catalogue lists who signed each file ----
+with tempfile.TemporaryDirectory() as t16:
+    settings.SKILL_CATALOGUE = t16
+    Path(t16, "a.luckyskill").write_text(skill_file.read_text(encoding="utf-8"), encoding="utf-8")
+    Path(t16, "b.luckyskill").write_text(tampered.read_text(encoding="utf-8"), encoding="utf-8")
+    out = skills.skill("catalogue")
+    assert "signed by this PC" in out and "NOT from a trusted publisher" in out, out
+    settings.SKILL_CATALOGUE = ""
+permissions.CONFIRM = real_confirm
+
+# ---- schema upgrades from several threads at once (LuckyLook's start-up) never repeat a step ----
+with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as t17:
+    errs_m = []
+
+    def up():
+        try:
+            memory.open_db(Path(t17, "race.db"), tasks.MIGRATIONS).close()
+        except Exception as e:
+            errs_m.append(e)
+    ths = [threading.Thread(target=up) for _ in range(6)]
+    [th.start() for th in ths]
+    [th.join() for th in ths]
+    assert not errs_m, errs_m
 
 for name, before in OURS.items():  # (see OURS at the top)
     assert set(vars(sys.modules[name])) <= before, (name, set(vars(sys.modules[name])) - before)

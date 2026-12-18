@@ -31,3 +31,6 @@ benchmarks/results/
 native/**/target/
 native/**/gen/
 google_token.json
+*.before-restore
+*.backup-tmp
+skill_key*.pem

@@ -25,13 +25,22 @@ class Failed(str):
 RISK = {**dict.fromkeys(["search_content", "search_meaning", "find_files", "find_folders", "read_file", "list_dir",
                          "system_info", "recent_files", "look_at_image", "look_at_screen", "clipboard", "browser_history",
                          "telegram_chats", "telegram_read", "telegram_search", "read_window"], "read"),
-        **dict.fromkeys(["gmail", "calendar", "drive_files", "github", "notion_search", "connections"], "online"),
+        **dict.fromkeys(["gmail", "calendar", "drive_files", "github", "notion_search", "connections", "todoist"], "online"),
+        "browser": "online",  # reads public pages; opening, clicking and typing ask Allow inside (and are audited)
+        "project": "read", "automation": "local",  # adding an automation asks Allow (a standing rule)
+        "knowledge": "read", "code": "read",  # (code's "test" runs run_command inside: that asks Allow)
+        "study": "local", "business": "local",  # their own records; a document is made by write_file inside (Allow)
+        "search_everywhere": "read",  # (Gmail, Drive and Notion only when connected and ONLINE is on: checked inside)
+        "home": "local",  # (lists without asking; switching anything asks Allow inside; locks never)
+        "transcribe": "read", "similar_images": "read",  # (v2.5: on this PC, the local models)
+        "dictate": "act", "meeting": "local",  # the microphone: never offered to the model (registry), only routed
+        "workspace": "local", "skill": "local",  # starting a workspace, running or importing a skill ask Allow inside
         **dict.fromkeys(["weather", "web_search", "read_webpage"], "online"),
         **dict.fromkeys(["remember", "remind_me", "pc_controls", "add_task", "change_task"], "local"),
         "list_tasks": "read",
         "forget_memory": "act",  # asks first: text in a page or file mustn't be able to wipe what the user saved
         **dict.fromkeys(["open_item", "open_app", "open_website", "close_app", "move_item", "create_folder", "write_file",
-                         "email_reply_draft", "event_proposal", "mcp_call",
+                         "email_reply_draft", "event_proposal", "mcp_call", "send_draft", "add_event", "todoist_add",
                          "edit_file", "run_command", "recycle_item", "send_message", "call", "telegram_download",
                          "use_window"], "act")}
 OFFLINE = ("not looked up: answers from the internet are turned off (⚙ Settings › Answers from the internet). Tell the "

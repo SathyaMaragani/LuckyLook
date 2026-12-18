@@ -60,13 +60,19 @@ os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
 import webview  # noqa: E402
 
 import agent  # noqa: E402
+import automations  # noqa: E402
+import backup  # noqa: E402
+import browser  # noqa: E402
+import workspace  # noqa: E402
 import events  # noqa: E402
+import media  # noqa: E402
 import memory  # noqa: E402
 import tasks  # noqa: E402
 import today  # noqa: E402
 import workflows  # noqa: E402
 import modes  # noqa: E402
 import pc_events  # noqa: E402
+import phone  # noqa: E402
 import permissions  # noqa: E402
 import settings  # noqa: E402
 import tools_actions  # noqa: E402
@@ -493,6 +499,7 @@ class Lucky:
         settings.ONLINE = self.prefs.get("online", settings.ONLINE)
         settings.MEMORY = self.prefs.get("memory", settings.MEMORY)
         settings.MEMORY_MEANING = self.prefs.get("meaning", settings.MEMORY_MEANING)
+        voice.BARGE_IN = self.prefs.get("barge", voice.BARGE_IN)
         today.SUGGEST = self.prefs.get("suggest", True)
         settings.QUIET = self.prefs.get("quiet", settings.QUIET)
         modes.start(self.prefs.get("mode", settings.MODE))
@@ -500,6 +507,8 @@ class Lucky:
         self.widget_on = self.prefs.get("tab", self.widget_on)
         self.voice = voice.Voice(on_wake=lambda: self.q.put(("wake", None)), on_heard=self.heard,
                                  on_level=self.level, paused=lambda: self.fullscreen or not modes.get("voice"))
+        media.VOICE = self.voice  # (dictation and meetings use the same microphone stream)
+        phone.ASK = self.phone_ask
         self.api = api = Api(self)
         self.popup = webview.create_window("LuckyLook", html=page("popup"), js_api=api, width=POPUP[0], height=POPUP[1],
                                            hidden=True, frameless=True, easy_drag=False, on_top=True,
@@ -562,6 +571,12 @@ class Lucky:
         self.tray = Tray(self.q)
         self.tray.ticked = lambda kind: (kind == "wake" and self.prefs["wake"]) or kind == f"mode_{modes.CHOSEN}"
         threading.Thread(target=self.remind_loop, daemon=True).start()  # (it needs the tray, for notifications)
+        automations.NOTIFY = lambda text: self.tray.notify("LuckyLook automation", text)
+        automations.RUN_REQUEST = lambda text: (self.tray.notify("LuckyLook automation", f"Working on: {text[:80]}"),
+                                                self.ask("popup", "", text))
+        automations.start(alive=lambda: bool(self.tray))  # (nothing listens unless the user has automations)
+        if self.prefs.get("phone", settings.PHONE):
+            threading.Thread(target=lambda: print(phone.start() or "phone: listening", flush=True), daemon=True).start()
         pc_events.register(self.tray.hwnd)  # power, battery, display: Windows tells this window
         if not pc_events.foreground_hook():  # the app in front: on this thread, which pumps messages
             print("foreground events: Windows refused the hook", flush=True)
@@ -898,7 +913,32 @@ class Lucky:
         meta = {"seconds": round(time.time() - start, 1), "steps": steps, "note": note}
         self.js(where, f"LL.done({json.dumps(markdown(reply))}, {json.dumps(meta)}, {json.dumps(reply)})")
         if speak and not note:
-            self.voice.say(reply)
+            self.voice.say(reply, then=(lambda: self.follow_up(where)) if self.prefs.get("conversation", True) else None)
+
+    def phone_ask(self, question):
+        """v3.0: a question from the phone (Telegram Saved Messages); its Allow cards go to the phone too."""
+        if not self.answering.acquire(timeout=120):
+            return "LuckyLook is busy answering on the PC; ask again in a minute."
+        try:
+            return phone.remote_answer(question, lambda q: agent.ask(q, on_text=lambda s: None))
+        finally:
+            self.answering.release()
+
+    def follow_up(self, where):
+        """v2.5 conversation: after a spoken answer, listen a few seconds for a follow-up, without "Hey Lucky"."""
+        if self.voice.recording is not None or modes.CURRENT in ("gaming", "eco"):
+            return
+        self.listen_where = where
+        self.js(where, "LL.listening(true)")
+        try:
+            text = self.voice.record(give_up=voice.FOLLOW_UP_SECONDS)
+        except Exception as e:  # e.g. the microphone can't open
+            print(f"follow-up: {e!r}", flush=True)
+            text = ""
+        if text:
+            self.heard(text)
+        else:
+            self.js(where, "LL.listening(false)")
 
     def confirm(self, where, text):
         """Asked by the agent (on its thread) before it changes anything: an Allow/Deny card, then wait for a click."""
@@ -1034,6 +1074,7 @@ class Lucky:
 
     def quit(self):
         events.publish("shutdown", why="quit")
+        threading.Thread(target=browser.stop, daemon=True).start()  # LuckyLook's own browser window, if open
         if self.tray:
             self.tray.remove()  # else a dead icon lingers in the tray until the mouse passes over it
         for w in list(webview.windows):
@@ -1126,7 +1167,9 @@ class Api:
                 "hotkey": HOTKEY, "model": settings.MODEL, "telegram": linked, "telegram_name": name,
                 "online": settings.ONLINE, "mic_error": self._l.mic_error, "mode": modes.CHOSEN, "mode_now": modes.CURRENT,
                 "memory": settings.MEMORY, "meaning": settings.MEMORY_MEANING, "memories": memory.listing(), "legacy": memory.import_preview(),
-                "suggest": today.SUGGEST, "briefing": today.briefing_time(), "quiet": settings.QUIET}
+                "suggest": today.SUGGEST, "briefing": today.briefing_time(), "quiet": settings.QUIET,
+                "conversation": p.get("conversation", True), "barge": voice.BARGE_IN,
+                "phone": p.get("phone", settings.PHONE)}
 
     def set(self, name, value):
         """Changes one setting from the Settings page; returns them all again."""
@@ -1140,6 +1183,15 @@ class Api:
         elif name == "voice" and value in dict(VOICES):
             p["voice"] = voice.VOICE = value
             self._l.voice.tts = None  # the next answer loads the new voice
+        elif name == "conversation":
+            p["conversation"] = bool(value)
+        elif name == "barge":
+            p["barge"] = voice.BARGE_IN = bool(value)
+        elif name == "phone":
+            why = phone.start() if value else phone.stop()
+            if why:
+                raise ValueError(why)
+            p["phone"] = bool(value)
         elif name == "tab":
             p["tab"] = self._l.widget_on = bool(value)  # tab_loop moves the tab within a second
         elif name == "online":
@@ -1226,6 +1278,39 @@ class Api:
 
     def delete(self, cid):
         chat_file(cid).unlink(missing_ok=True)
+
+    def backup(self, folder, passphrase):
+        """Settings › Backup: an encrypted backup into folder (e.g. a OneDrive folder, to restore on another PC)."""
+        try:
+            path = Path(folder) / f"LuckyLook {datetime.date.today()}.llbackup"
+            names = backup.make(path, passphrase)
+            return {"ok": f"Backed up {', '.join(names)} to {path}"}
+        except (OSError, ValueError) as e:
+            return {"error": str(e)}
+
+    def restore(self, path, passphrase):
+        try:
+            names = backup.restore(path, passphrase)
+        except (OSError, ValueError, KeyError) as e:
+            return {"error": str(e)}
+        threading.Timer(2, self._l.restart).start()
+        return {"ok": f"Restored {', '.join(names)}; LuckyLook restarts in a moment (the old ones are kept as .before-restore)."}
+
+    def workspace(self):
+        try:
+            return workspace.dashboard()
+        except Exception as e:
+            print(f"workspace: {e!r}", flush=True)
+            return {"documents": [], "automations": [], "runs": [], "models": []}
+
+    def open_doc(self, path):
+        return workspace.open_doc(path)
+
+    def save_doc(self, path, text):
+        return workspace.save_doc(path, text)
+
+    def automation_set(self, aid, on):
+        return automations.automation("on" if on else "off", id=int(aid))
 
     def open(self, path):
         if os.path.exists(path):

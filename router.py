@@ -180,6 +180,32 @@ def route(question, history=()):
                      question.strip())
     if m and (os.path.isdir(m[3]) or today.project_path(m[3])):
         return "workflow", {"template": "changes", "target": today.project_path(m[3]) or m[3]}, None
+    m = re.fullmatch(r"(?i)(where was i (on|with)|(what'?s |show )?(the )?(status|context) (of|for)|catch me up on|"
+                     r"remind me where i was (on|with)) (the |my )?(.+?)( project)?[?.!]*", question.strip())
+    if m and (today.project_path(m[9]) or re.match(r"[A-Za-z]:\\", m[9]) and os.path.isdir(m[9])):
+        return "project", {"name": m[9]}, None
+    if re.fullmatch(r"(start )?(dictat(e|ion)|take dictation|type what i say)( mode)?", q):
+        return "dictate", {}, None
+    m = re.fullmatch(r"(start|stop|end|finish) (recording )?(the |this |my )?meeting( recording| notes)?|"
+                     r"(record|transcribe) (the |this |my )?meeting", q)
+    if m:
+        return "meeting", {"action": "stop" if m[1] in ("stop", "end", "finish") else "start"}, None
+    if re.fullmatch(r"(is the meeting (still )?being recorded|meeting (recording )?status)", q):
+        return "meeting", {"action": "status"}, None
+    m = re.fullmatch(r"(search|look) (everywhere|across everything|all my stuff) for (.+)", q)
+    if m:
+        return "search_everywhere", {"query": m[3]}, None
+    m = re.fullmatch(r"(start|open|launch|load) (my |the )?(.+?) workspace", q)
+    if m:
+        return "workspace", {"action": "start", "name": m[3]}, None
+    m = re.fullmatch(r"(run|do) (my |the )?(.+?) skill( again)?", q)
+    if m:
+        return "skill", {"action": "run", "name": m[3]}, None
+    m = re.fullmatch(r"save (that|this|it|the last plan) as (a |the )?skill (called |named )?(.+)", q)
+    if m:
+        return "skill", {"action": "save", "name": m[4]}, None
+    if re.fullmatch(r"(list |show |show me |what are )?(my |the )?automations", q):
+        return "automation", {"action": "list"}, None
     if re.fullmatch(r"(resume|continue|carry on with) (the |my )?(last )?workflow", q):
         return "workflow", {"template": "resume"}, None
     if re.fullmatch(r"(show |what'?s |what is )?(the |my )?(last )?workflow('?s)?( status)?", q):
