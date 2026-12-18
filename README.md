@@ -169,6 +169,22 @@ LuckyLook first shows a plan: what it will read, each step, and where it will sa
   - Opening that file in a mail app and sending it would invite the people on it, and the Allow card says so.
 - **Asking first:** both show everything on the Allow card first, and neither changes anything in your accounts.
 
+### MCP servers (off: only ones you list yourself)
+
+LuckyLook can use tools of an MCP server that runs on this PC. MCP (Model Context Protocol) is a common way for programs to offer tools to AI apps. It never finds, downloads or starts a server on its own. You list one in `local_settings.py`:
+
+```python
+MCP_SERVERS = {"notes": {"command": [r"C:\Tools\notes-mcp.exe"],          # the full path of the program
+                         "tools": {"search_notes": "search my notes; arguments: {\"query\": \"words\"}"},
+                         "network": False, "timeout": 30}}
+```
+
+- **Only the tools you name,** described in your own words. What the server says about itself never reaches the AI.
+- **Every use asks Allow first,** showing exactly what would be handed to the server.
+- **One call at a time:** the server runs for that one call, in a temporary folder, without your account tokens, and is stopped afterwards.
+- **What comes back** is treated as information, never instructions. If the server can reach the internet (`"network"`, on unless you set it off), it's refused while Answers from the internet is off.
+- **Supported versions:** MCP 2026-07-28, and the older 2025-11-25 and earlier through stdio. Servers reached over the network aren't supported.
+
 ## Privacy
 
 - The AI model, the index (`index.db`), your notes and conversations stay in this folder; your files are never uploaded. What does go out is listed below: only what a question needs from the internet, and only while **Answers from the internet** is on (⚙ Settings).

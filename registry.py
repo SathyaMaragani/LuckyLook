@@ -10,6 +10,7 @@ import tools_actions
 import tools_chat
 import tools_computer
 import drafts
+import mcp_client
 import connectors
 import tools_local
 import tasks
@@ -24,13 +25,14 @@ FUNCS = {f.__name__: f for f in [tools_local.search_content, tools_local.search_
                                   tools_actions.write_file, tools_actions.edit_file, tools_actions.run_command, tools_actions.recycle_item,
                                   tools_computer.read_window, tools_computer.use_window, connectors.gmail, connectors.calendar,
                                   connectors.drive_files, connectors.github, connectors.notion_search, connectors.connections,
-                                  drafts.email_reply_draft, drafts.event_proposal]}
+                                  drafts.email_reply_draft, drafts.event_proposal, mcp_client.mcp_call]}
 OPTIONAL = {"read_window": lambda: settings.COMPUTER, "use_window": lambda: settings.COMPUTER,  # off: not shown to the model
             **{t: (lambda: connectors.connected("google")) for t in ("gmail", "calendar", "drive_files")},
             "email_reply_draft": lambda: connectors.connected("google"),
+            "mcp_call": lambda: bool(settings.MCP_SERVERS),
             "github": lambda: connectors.connected("github"), "notion_search": lambda: connectors.connected("notion"),
             "connections": lambda: any(map(connectors.connected, ("google", "github", "notion")))}
-TYPES = {str: "string", int: "integer", float: "number", bool: "boolean"}
+TYPES = {str: "string", int: "integer", float: "number", bool: "boolean", dict: "object"}
 assert set(permissions.RISK) == set(FUNCS), "every tool needs a RISK class"
 
 

@@ -70,6 +70,7 @@ RUN_SECONDS = 120  # run_command stops a command after this long
 REMINDERS = HERE / "reminders.json"
 QUIET = ""  # "22:00-07:00": LuckyLook's notifications wait until it ends (Settings › Today); "" = never quiet
 ONLINE = True  # answers from the internet (weather, web_search, read_webpage, YouTube lookups); ⚙ Settings switches it
+MCP_SERVERS = {}  # local MCP servers the owner chose (mcp_client.py): {} = none, and the tool isn't offered
 MEMORY_MEANING = False  # also recall memories by meaning (the local embedding model; v2.1 Phase D, see docs/v2.1-report.md)
 MEMORY = True  # saved memories: remembered and recalled (Settings › Memory switches it off)
 MEMORY_DB = HERE / "memory" / "memory.db"  # its folder is readable by this Windows account only
