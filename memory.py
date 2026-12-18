@@ -38,7 +38,12 @@ MIGRATIONS = [  # one list of statements per schema version; each runs in one tr
         confirmed integer not null default 1)""",
      "create virtual table mem_fts using fts5(content, project, tokenize='porter unicode61 remove_diacritics 2')",
      "create table meta(key text primary key, value text)"],
+    ["create table mem_vec(id integer primary key, vec blob not null)"],  # meaning vectors, made only when recalled
 ]
+MEANING_MIN = 0.55  # cosine a memory needs to be recalled by meaning: set on the benchmark's CASES (just above the
+MEANING_BATCH = 512  # new memories given a vector per question at most (~3 s): the rest with the next ones
+MEANING_TOP = 2  # best score of any unrelated question, 0.545), then checked on HELD_OUT; at most this many, own slots
+_vectors = {}  # cache of mem_vec: {"upto": newest memory id with its vector here, "ids": [...], "mat": array}
 _lock = threading.Lock()
 SECRETISH = re.compile(r"\b(pass ?words?|passcodes?|passwd|pins?|otp|one[- ]time (pass)?code|api[ _-]?keys?|secret keys?|"
                        r"private keys?|access tokens?|tokens?|cvv|security code|recovery (code|phrase)|seed phrase)\b|"
@@ -163,12 +168,14 @@ def delete(mid):
         con.execute("begin immediate")
         try:
             con.execute(f"delete from mem_fts where rowid in ({marks})", ids)
+            con.execute(f"delete from mem_vec where id in ({marks})", ids)  # (its meaning goes too)
             con.execute(f"delete from memories where id in ({marks})", ids)
             con.execute(f"update memories set supersedes = null where supersedes in ({marks})", ids)
             con.execute("commit")
         except BaseException:
             con.execute("rollback")
             raise
+        _vectors.clear()  # (a forgotten memory's id can be given out again)
         con.execute("insert into mem_fts(mem_fts) values('optimize')")  # FTS keeps deleted words until merged
         for _ in range(20):  # a reader elsewhere (a question being answered) can hold the WAL for a moment
             if not con.execute("pragma wal_checkpoint(truncate)").fetchone()[0]:
@@ -194,6 +201,17 @@ STOP = set("a an and are as at be but by can could did do does for from had has 
            "when where which who why will with would you your about any some".split())
 
 
+# words that stand for each other in a question (deterministic; from the benchmark's real misses: coffee for a flat
+# white, dinner for being vegetarian, a medicine for an allergy). A question with one also looks for the others.
+ALIASES = [
+    set("coffee tea espresso latte cappuccino decaf caffeine milk drink drinks beverage".split()),
+    set("dinner lunch breakfast food eat eating meal meals snack recipe vegetarian vegan diet".split()),
+    set("medicine medicines medication tablet tablets pill pills antibiotic antibiotics amoxicillin penicillin ibuprofen "
+        "paracetamol aspirin allergic allergy allergies prescription".split()),
+]
+ALIAS_TOP = 2  # memories found only through an alias, at most (own slots, like meaning)
+
+
 def recall(question, limit=RECALL):
     """The memories worth putting next to this question: [(id, kind, content, project)]. No model involved."""
     if not settings.MEMORY or not settings.MEMORY_DB.exists():
@@ -206,8 +224,20 @@ def recall(question, limit=RECALL):
                     if re.search(rf"(?<!\w){re.escape(p.lower())}(?!\w)", q)}  # whole words: "Go" isn't "going"
         fits = lambda p: p == "" or p in projects  # noqa: E731  (never another project's facts)
         out = [r for r in con.execute(f"select id, kind, content, project from memories where {live} and kind in "
-                                      "('profile', 'preference') order by importance desc, updated desc limit ?",
+                                      "('profile', 'preference') order by importance desc, updated desc, id desc limit ?",
                                       (now(), ALWAYS * 3)) if fits(r[3])][:ALWAYS]
+        if getattr(settings, "MEMORY_MEANING", False):  # its own few slots: loose word matches can't push it out
+            meant = by_meaning(con, question, live, fits, {o[0] for o in out})
+            out, limit = out + meant, limit + len(meant)
+        also = set().union(*[g for g in ALIASES if g & set(words)]) - set(words) if words else set()
+        if also:  # its own few slots: the question's own words can't push it out
+            found = []
+            for r in con.execute(f"select m.id, m.kind, m.content, m.project from mem_fts f join memories m on m.id = f.rowid "
+                                 f"where mem_fts match ? and {live} order by f.rank limit 40",
+                                 (" OR ".join(f'"{w}"' for w in sorted(also)), now())):
+                if len(found) < ALIAS_TOP and fits(r[3]) and r[0] not in {o[0] for o in out}:
+                    found.append(r)
+            out, limit = out + found, limit + len(found)
         if words:
             match = " OR ".join(f'"{w}"' for w in words)
             for r in con.execute(f"select m.id, m.kind, m.content, m.project from mem_fts f join memories m on m.id = f.rowid "
@@ -222,6 +252,51 @@ def recall(question, limit=RECALL):
                 if len(out) < limit and r[0] not in {o[0] for o in out}:
                     out.append(r)
     return out[:limit]
+
+
+def by_meaning(con, question, live, fits, have):
+    """Memories close in meaning to the question (the local embedding model): [(id, kind, content, project)].
+    Memories get their vector the first time this runs after they're saved. Without the model: none (words still work)."""
+    import numpy as np
+    try:
+        newest = con.execute("select max(id) from memories").fetchone()[0] or 0
+        if _vectors.get("db") != settings.MEMORY_DB:
+            _vectors.clear()
+            _vectors["db"] = settings.MEMORY_DB
+        if _vectors.get("upto") != newest:  # memories saved since: only they can lack a vector (ids only grow)
+            todo = con.execute("select m.id, m.content from memories m left join mem_vec v on v.id = m.id "
+                               "where m.id > ? and v.id is null order by m.id limit ?",
+                               (_vectors.get("upto", 0), MEANING_BATCH)).fetchall()
+            vecs = indexer.embed([f"search_document: {c}" for _, c in todo]) if todo else []
+            con.execute("begin immediate")  # (one transaction, not one per row)
+            con.executemany("insert or replace into mem_vec(id, vec) values (?, ?)",
+                            [(mid, np.asarray(v, dtype=np.float32).tobytes()) for (mid, _), v in zip(todo, vecs)])
+            con.execute("commit")
+            rows = con.execute("select id, vec from mem_vec").fetchall()
+            _vectors.update(upto=newest if len(todo) < MEANING_BATCH else todo[-1][0], ids=[r[0] for r in rows],
+                            mat=np.frombuffer(b"".join(r[1] for r in rows), dtype=np.float32).reshape(len(rows), -1)
+                            if rows else np.zeros((0, 1), np.float32))
+        if not _vectors["ids"]:
+            return []
+        q = np.asarray(indexer.embed([f"search_query: {question}"])[0], dtype=np.float32)
+    except Exception as e:  # Ollama not running, the model not there: recall by words only
+        print(f"memory: meaning recall off this time ({type(e).__name__})", flush=True)
+        return []
+    # only what may be recalled (live, no other project's) is ranked at all
+    allowed = {r[0]: r for r in con.execute(f"select id, kind, content, project from memories where {live}", (now(),))
+               if fits(r[3]) and r[0] not in have}
+    scores = _vectors["mat"] @ q
+    ranked = sorted((float(s), mid) for s, mid in zip(scores, _vectors["ids"]) if mid in allowed and s >= MEANING_MIN)
+    return [allowed[mid] for _, mid in reversed(ranked[-MEANING_TOP:])]
+
+
+def drop_meaning():
+    """Deletes every memory's meaning vector (recall by meaning switched off): derived data isn't kept."""
+    _vectors.clear()
+    if settings.MEMORY_DB.exists():
+        with _lock, closing(connect()) as con:
+            con.execute("delete from mem_vec")
+            con.execute("pragma wal_checkpoint(truncate)")
 
 
 def note(items):

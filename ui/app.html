@@ -38,6 +38,7 @@
         <section class="card">
           <h4><i class="ic ic-chat"></i>Memory</h4>
           <label class="opt"><span><b>Remember what I ask</b><small>Say “remember…” and LuckyLook keeps it here and brings up what fits each question. Off: nothing new is saved or recalled. Kept on this PC as plain text, readable by your Windows account only.</small></span><input type="checkbox" class="switch" data-set="memory"></label>
+          <label class="opt"><span><b>Also by meaning</b><small>Finds a memory even when the question uses other words (“espresso” for “decaf”), with the local model that already searches your files. In tests it found half the reworded questions word search missed, but brought up an unneeded memory about once per question; adds ~20 ms, ~1 s when that model has to load. Off deletes what it worked out.</small></span><input type="checkbox" class="switch" data-set="meaning"></label>
           <div class="opt hidden" id="mem-legacy"><span><b>Older memories</b><small id="mem-legacy-text"></small></span><button class="btn" id="mem-import">Import…</button></div>
           <div id="mem-list"></div>
           <div class="opt"><span><b>Export</b><small>A copy in Downloads (synced too, if OneDrive backs up Downloads), also how to take them back to v1.8 (paste into memory.md).</small></span><button class="btn" id="mem-export">Export</button></div>

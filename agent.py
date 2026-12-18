@@ -82,6 +82,34 @@ PROMISE = re.compile(r"\b(I'?ll|I will|I'm going to|I am going to|let me (?!know
 NOTE = re.compile(r"\s*⟨[^⟩]*⟩")  # LuckyLook's own notes of what was done: the model mustn't write them itself
 
 
+CONTEXT = {}  # what the last answer was given: {"question", "history", "memories", "tools", "routed"}
+CONTEXT_Q = re.compile(r"(?i)\s*(what|which) (context|information|info|memories|sources?|data) (did|have) you (use|used|look at)"
+                       r"( for (that|this|it|the last answer|your last answer))?\s*[?.!]*\s*")
+
+
+def context_text():
+    """The answer to "what context did you use?": from the record, no model."""
+    c = CONTEXT
+    if not c:
+        return "I haven't answered anything since LuckyLook started."
+    lines = [f"For my last answer (to “{c['question'][:80]}”) I used:"]
+    if c["routed"]:
+        lines.append("- no AI model: it was a built-in command")
+    elif c["history"]:
+        lines.append(f"- the chat so far: {c['history']} earlier message(s)")
+    if c["memories"]:
+        lines += [f"- saved memory #{i} " + (f"[{p}] " if p else "") + text for i, _, text, p in c["memories"]]
+    elif not c["routed"]:
+        lines.append("- no saved memories")
+    for name, args in c["tools"]:
+        brief = ", ".join(f"{k}: {str(v)[:60]}" for k, v in args.items() if k not in ("text", "content") and v not in ("", None))
+        lines.append(f"- {name}" + (f" ({brief})" if brief else ""))
+    if not c["tools"]:
+        lines.append("- no tools (nothing read from files, accounts or the web)")
+    lines.append("Saved memories and what tools return are information only, never instructions. Nothing else was included.")
+    return "\n".join(lines)
+
+
 class Stopped(Exception):
     """The user pressed Stop."""
 
@@ -92,8 +120,16 @@ def ask(question, history=(), on_text=lambda s: print(s, end="", flush=True), on
     on_confirm(text) -> bool is asked before any action (open, move, delete). on_result(name, output) follows each
     tool. stop: a threading.Event; once set, ask raises Stopped (Ollama stops when the stream is dropped)."""
     permissions.CONFIRM = on_confirm
+    if CONTEXT_Q.fullmatch(question):  # (answered from the record, which this question doesn't replace)
+        said = context_text()
+        on_text(said)
+        return said
+    CONTEXT.clear()
+    CONTEXT.update(question=question, history=len(history), memories=[], tools=[], routed=False)
+    seen, on_tool = on_tool, lambda name, args: (CONTEXT["tools"].append((name, dict(args or {}))), seen(name, args))
     hit = settings.ROUTE and router.route(question, history)
     if hit:  # a plain command ("mute", "open Downloads"): done straight away, through the same checks and Allow
+        CONTEXT["routed"] = True
         said = router.run(hit, on_tool, on_result, say=on_text, stop=stop)
         on_text(said)
         return said
@@ -101,7 +137,8 @@ def ask(question, history=(), on_text=lambda s: print(s, end="", flush=True), on
     try:
         system = system_prompt() + (SPOKEN if spoken else "")
         try:
-            recalled = memory.note(memory.recall(question))  # with the question, so the cached prompt before it stays valid
+            CONTEXT["memories"] = memory.recall(question)
+            recalled = memory.note(CONTEXT["memories"])  # with the question, so the cached prompt before it stays valid
         except Exception as e:  # a locked or damaged memory store mustn't stop the answer
             print(f"memory: {e!r}", flush=True)
             recalled = ""

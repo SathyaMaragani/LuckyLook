@@ -930,6 +930,12 @@ agent.ask("what should I order at the cafe?", on_text=lambda t: None)
 urllib.request.urlopen = real_urlopen
 assert "flat white" in said[-1]["messages"][-1]["content"] and "flat white" not in said[-1]["messages"][0]["content"]
 assert said[-1]["messages"][-1]["content"].startswith("what should I order at the cafe?")
+used = agent.ask("What context did you use?", on_text=lambda t: None)  # from the record: no model, nothing replaced
+assert "flat white" in used and "saved memory #" in used and "no tools" in used and len(said) == 1, used
+assert agent.ask("which memories did you use for that?", on_text=lambda t: None) == used
+# a word in the question stands for others (aliases): a medicine finds an allergy, without the meaning model
+memory.remember("allergic to penicillin", kind="fact")
+assert "penicillin" in memory.note(memory.recall("can I take amoxicillin?"))
 # after a restart (a new process, the same store), and with Ollama unreachable: recall needs no model
 out = subprocess.run([sys.executable, "-c", "import sys, pathlib, urllib.request, settings; settings.MEMORY_DB = pathlib.Path(sys.argv[1]);"
                       "urllib.request.urlopen = None; import memory; print(memory.recall('coffee order'))", str(settings.MEMORY_DB)],
@@ -1006,6 +1012,53 @@ with closing(memory.connect()) as con:
         raise AssertionError("a broken migration went through")
     assert con.execute("pragma user_version").fetchone()[0] == len(memory.MIGRATIONS)
     assert not con.execute("select 1 from sqlite_master where name = 'half_done'").fetchone()
+# recall by meaning (MEMORY_MEANING, off by default), with a fake embedding model: no Ollama
+import numpy as np
+CONCEPTS = [("decaf", "espresso"), ("landlord", "owns the apartment"), ("zorp",)]
+embeds = []
+def fake_embed(texts):
+    embeds.append(len(texts))
+    out = []
+    for t in texts:
+        v = np.zeros(4, np.float32)
+        v[3] = 0.2  # (never all zero)
+        for i, words in enumerate(CONCEPTS):
+            v[i] = any(w in t.lower() for w in words)
+        out.append((v / np.linalg.norm(v)).tolist())
+    return out
+real_embed, indexer.embed = indexer.embed, fake_embed
+settings.MEMORY_MEANING = True
+d1 = int(memory.remember("drinks only decaf after 4 pm").split("#")[1].split(")")[0])
+memory.remember("the landlord is Mr Iyer", kind="project", project="Gamma")
+for i in range(45):  # another project's close matches can't crowd out what may be recalled: filtered before ranking
+    memory.remember(f"zorp note {i}", kind="project", project="Delta")
+memory.remember("the zorp landlord box")
+def got(q):
+    return memory.note(memory.recall(q))
+assert "decaf" in got("can I have an espresso tonight?")  # no word in common
+assert "Mr Iyer" not in got("who owns the apartment?") and "Mr Iyer" in got("who owns the apartment in Gamma?")
+assert "zorp landlord box" in got("zorp?") and "zorp note" not in got("zorp?")
+permissions.CONFIRM = lambda text: True
+d2 = int(memory.remember("drinks only decaf after 2 pm", replaces=d1).split("#")[1].split(")")[0])
+assert "2 pm" in got("an espresso now?") and "4 pm" not in got("an espresso now?")  # the old one has a vector, but isn't live
+assert execution.run_tool("forget_memory", {"id": d2}).status == "allowed"
+permissions.CONFIRM = real_confirm
+assert "decaf" not in got("an espresso now?")
+with closing(memory.connect()) as con:  # forgetting takes its meaning (and the older version's) too
+    assert not con.execute("select 1 from mem_vec where id in (?, ?)", (d1, d2)).fetchone()
+n = len(embeds)
+settings.MEMORY = False  # off: nothing recalled, and the model isn't asked for anything
+assert memory.recall("an espresso now?") == [] and len(embeds) == n
+settings.MEMORY = True
+def no_model(texts):
+    raise ConnectionRefusedError("Ollama isn't running")
+indexer.embed = no_model  # no embedding model: words still work
+assert "3000" in got("which port does the Alpha dev server use?")
+indexer.embed, settings.MEMORY_MEANING = real_embed, False
+# rolling back to a LuckyLook with fewer migrations: the store still opens, nothing lost
+with closing(memory.open_db(settings.MEMORY_DB, memory.MIGRATIONS[:1])) as con:
+    assert con.execute("pragma user_version").fetchone()[0] == len(memory.MIGRATIONS)
+    assert con.execute("select count(*) from memories where content like 'the landlord%'").fetchone()[0] == 1
 # memory.md: read as before until imported (after a preview); never changed
 with tempfile.TemporaryDirectory() as t5:
     legacy = Path(t5, "memory.md")
@@ -1026,6 +1079,12 @@ real_tg, lucky.tg.connected = lucky.tg.connected, lambda: False
 s = api.settings()
 assert s["memory"] is True and any(m["content"] == "prefers a flat white, no sugar" for m in s["memories"])
 assert api.set("memory", False)["memory"] is False and settings.MEMORY is False and api.set("memory", True)["memory"]
+assert s["meaning"] is False and api.set("meaning", True)["meaning"] is True and settings.MEMORY_MEANING
+with closing(memory.connect()) as con:
+    con.execute("insert or replace into mem_vec(id, vec) values (1, x'00')")
+assert api.set("meaning", False)["meaning"] is False and not settings.MEMORY_MEANING
+with closing(memory.connect()) as con:  # switched off: what it worked out is deleted
+    assert con.execute("select count(*) from mem_vec").fetchone()[0] == 0
 s = api.correct(coffee, "prefers an oat flat white")
 assert [m["content"] for m in s["memories"] if "flat white" in m["content"]] == ["prefers an oat flat white"]
 oat = next(m["id"] for m in s["memories"] if m["content"] == "prefers an oat flat white")

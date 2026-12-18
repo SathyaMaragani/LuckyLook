@@ -374,15 +374,22 @@ def update(paths, log=print):
     log(f"index updated · {len(paths):,} changes")
 
 
+EMBED_BATCH = 128  # Ollama 0.40.23 refuses 256 (its runner's /tokenize fails), measured 2026-12-18
+
+
 def embed(texts):
     """Embeddings (unit-length lists of floats) for these texts, from EMBED_MODEL."""
     import modes  # (here: modes imports this file)
-    body = json.dumps({"model": EMBED_MODEL, "input": texts, "truncate": True, **modes.keep_alive()}).encode()
+    out = []
     events.publish("model_busy", what="meaning")
     try:
-        with urllib.request.urlopen(urllib.request.Request(OLLAMA_EMBED, body, {"Content-Type": "application/json"}),
-                                    timeout=600) as r:
-            return json.load(r)["embeddings"]
+        for i in range(0, len(texts), EMBED_BATCH):
+            body = json.dumps({"model": EMBED_MODEL, "input": texts[i:i + EMBED_BATCH], "truncate": True,
+                               **modes.keep_alive()}).encode()
+            with urllib.request.urlopen(urllib.request.Request(OLLAMA_EMBED, body, {"Content-Type": "application/json"}),
+                                        timeout=600) as r:
+                out += json.load(r)["embeddings"]
+        return out
     finally:
         events.publish("model_idle", what="meaning")
 

@@ -3,7 +3,7 @@ question needs comes back, what it adds to the prompt against putting every memo
 Everything is invented and kept in a temporary folder; nothing touches the real store. No model is used, except with
 --placement: then Ollama measures re-reading a chat with memories next to the question vs. in the system prompt.
 
-    .venv\\Scripts\\python benchmarks\\memory_recall.py [--placement]
+    .venv\\Scripts\\python benchmarks\\memory_recall.py [--meaning] [--placement]   (--meaning: also with MEMORY_MEANING)
 """
 import json
 import pathlib
@@ -52,6 +52,28 @@ CASES = [
     ("the team standup is at 9:30", "fact", "", "what time is standup?", True),
     ("keeps receipts in the green envelope", "fact", "", "where do I keep receipts?", True),
 ]
+# held out (v2.1 Phase D): written apart from CASES and never used to tune anything; every question shares no word
+# with its memory, the way people actually ask
+HELD_OUT = [
+    ("drinks only decaf after 4 pm", "preference", "", "can I have an espresso this evening?"),
+    ("hates cilantro", "preference", "", "should I put coriander in the salsa?"),
+    ("is lactose intolerant", "profile", "", "is a cheese pizza ok for me?"),
+    ("Aarav's school pickup is at 3:15", "fact", "", "when do I collect my son from class?"),
+    ("the landlord is Mr Iyer", "fact", "", "who owns the apartment I rent?"),
+    ("running shoes are size 10", "fact", "", "what footwear should I buy for jogging?"),
+    ("the car is a 2019 Honda City", "fact", "", "what model is my vehicle?"),
+    ("takes vitamin D every morning", "profile", "", "which supplements am I on?"),
+    ("prefers aisle seats on trains", "preference", "", "book me a rail ticket to Pune"),
+    ("is afraid of heights", "profile", "", "should I try paragliding this weekend?"),
+    ("the kids' pediatrician is Dr Menon", "fact", "", "which children's doctor do we see?"),
+    ("wants work emails to sound formal", "preference", "", "draft a note to my manager about leave"),
+]
+UNRELATED = ["what's the capital of France?", "convert 5 km to miles", "how do I reverse a list in python?",
+             "who wrote Hamlet?", "what is 17 times 23?", "translate good morning into Spanish"]
+# written after MEANING_MIN was set (on UNRELATED) and never used to tune anything
+UNRELATED_2 = ["how many days are in a leap year?", "what does HTTP stand for?", "recommend a good sci-fi novel",
+               "how do I center a div in CSS?", "what's the boiling point of water in Fahrenheit?",
+               "summarize the plot of Romeo and Juliet", "what time zone is Tokyo in?", "how do I make a git branch?"]
 NOUNS = "box shelf drawer folder notebook cabinet jar bag basket tray case binder envelope crate pouch".split()
 THINGS = ("stamps batteries cables screws manuals tickets coupons seeds keys bulbs fuses tape glue pens labels sockets "
           "adapters magnets brushes clips rubber bands sponges filters candles matches dice cards coins").split()
@@ -85,11 +107,15 @@ def tokens(text):
 def run(size, rng):
     for f in settings.MEMORY_DB.parent.glob("*"):
         f.unlink()
+    memory._vectors.clear()
     ids = {}
-    for content, kind, project, *_ in CASES:
+    for content, kind, project, *_ in CASES + HELD_OUT:
         ids[content] = memory.add(content, kind, project)
-    for content, kind, project in filler(rng, size - len(CASES)):
+    for content, kind, project in filler(rng, size - len(CASES) - len(HELD_OUT)):
         memory.add(content, kind, project)
+    t = time.perf_counter()
+    memory.recall("warm up")  # (with meaning on: the first recall gives every memory its vector)
+    first_s = round(time.perf_counter() - t, 1)
     times, found, notes, by_kind = [], 0, [], {"shared words": [0, 0], "no shared words": [0, 0]}
     for content, kind, project, question, overlap in CASES:
         for _ in range(5):
@@ -102,10 +128,22 @@ def run(size, rng):
         k[0] += hit
         k[1] += 1
         notes.append(tokens(memory.note(got)))
+    always = {i for i, *_ in memory.recall("ok")}  # what every question gets (profile and preference, newest)
+    held, wrong = 0, 0
+    for c, _, _, q in HELD_OUT:
+        got = {i for i, *_ in memory.recall(q)}
+        held += ids[c] in got
+        wrong += len(got - always - {ids[c]})  # recalled for it, but not what it needs
+    leaks = {name: sum(bool({i for i, *_ in memory.recall(q)} - always) for q in qs)
+             for name, qs in (("tuning", UNRELATED), ("unseen", UNRELATED_2))}
     everything = tokens("".join(f"- {m['content']}\n" for m in memory.listing()))
     return {"memories": size, "recall_ms_p50": round(statistics.median(times), 2), "recall_ms_p95": round(pct(times, 0.95), 2),
             "right_memory_recalled": f"{found}/{len(CASES)}",
             **{f"recalled_{k.replace(' ', '_')}": f"{a}/{b}" for k, (a, b) in by_kind.items()},
+            "held_out_paraphrases_recalled": f"{held}/{len(HELD_OUT)}", "held_out_other_memories_recalled": wrong,
+            "unrelated_questions_given_any_memory": {k: f"{v}/{len(UNRELATED if k == 'tuning' else UNRELATED_2)}"
+                                                     for k, v in leaks.items()},
+            "first_recall_s": first_s,
             "prompt_tokens_added_median": statistics.median(notes), "prompt_tokens_if_all_in_prompt": everything,
             "db_kb": round(sum(f.stat().st_size for f in settings.MEMORY_DB.parent.glob("*")) / 1024)}
 
@@ -146,7 +184,12 @@ def placement():
 
 if __name__ == "__main__":
     rng = random.Random(7)
-    result = {"recall": [run(n, rng) for n in (100, 1000, 10000)]}
+    result = {}
+    aliases = memory.ALIASES
+    for mode in ("v2.0 words", "words + aliases", "meaning + aliases")[:3 if "--meaning" in sys.argv else 2]:
+        settings.MEMORY_MEANING = mode.startswith("meaning")
+        memory.ALIASES = [] if mode == "v2.0 words" else aliases
+        result[mode] = [run(n, random.Random(7)) for n in (100, 1000, 10000)]
     if "--placement" in sys.argv:
         result["placement"] = placement()
     print(json.dumps(result, indent=1))

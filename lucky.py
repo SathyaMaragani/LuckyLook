@@ -492,6 +492,7 @@ class Lucky:
         voice.VOICE = self.prefs.get("voice", voice.VOICE)  # chosen on the Settings page
         settings.ONLINE = self.prefs.get("online", settings.ONLINE)
         settings.MEMORY = self.prefs.get("memory", settings.MEMORY)
+        settings.MEMORY_MEANING = self.prefs.get("meaning", settings.MEMORY_MEANING)
         today.SUGGEST = self.prefs.get("suggest", True)
         settings.QUIET = self.prefs.get("quiet", settings.QUIET)
         modes.start(self.prefs.get("mode", settings.MODE))
@@ -1124,7 +1125,7 @@ class Api:
         return {"speak": p["speak"], "wake": p["wake"], "voice": voice.VOICE, "voices": VOICES, "tab": self._l.widget_on,
                 "hotkey": HOTKEY, "model": settings.MODEL, "telegram": linked, "telegram_name": name,
                 "online": settings.ONLINE, "mic_error": self._l.mic_error, "mode": modes.CHOSEN, "mode_now": modes.CURRENT,
-                "memory": settings.MEMORY, "memories": memory.listing(), "legacy": memory.import_preview(),
+                "memory": settings.MEMORY, "meaning": settings.MEMORY_MEANING, "memories": memory.listing(), "legacy": memory.import_preview(),
                 "suggest": today.SUGGEST, "briefing": today.briefing_time(), "quiet": settings.QUIET}
 
     def set(self, name, value):
@@ -1145,6 +1146,10 @@ class Api:
             p["online"] = settings.ONLINE = bool(value)
         elif name == "memory":
             p["memory"] = settings.MEMORY = bool(value)
+        elif name == "meaning":
+            p["meaning"] = settings.MEMORY_MEANING = bool(value)
+            if not value:
+                memory.drop_meaning()
         elif name == "quiet" and (value == "" or re.fullmatch(r"\d{2}:\d{2}-\d{2}:\d{2}", str(value))):
             p["quiet"] = settings.QUIET = value
             events.publish("reminder_set")  # (the reminder loop works out its wait again)
