@@ -198,7 +198,7 @@ MCP_SERVERS = {"notes": {"command": [r"C:\Tools\notes-mcp.exe"],          # the 
 - **Voice:** after a spoken answer it listens a few more seconds for a follow-up (⚙ Settings › Voice). "Talk over it to interrupt" is off by default.
 - **Dictation and meetings:** "dictate" types what you say into the window you were in, after showing it. "Record the meeting" asks first, then "stop the meeting" writes a summary, action items and transcript note; the audio isn't kept.
 - **Audio, video and pictures:** "transcribe D:\Recordings\lecture.mp3" (then searchable), "find photos like this one", "what's in the left half of my screen?".
-- **Phone companion** (off; ⚙ Settings): write "lucky …" in your Telegram **Saved Messages** to ask from your phone. Actions ask there, with a 4-digit code to reply. Anyone using your Telegram account could ask too.
+- **Phone companion** (off; ⚙ Settings): ask from your phone in a Telegram chat called **LuckyLook**. Switching it on the first time makes that private group, with only you in it. Actions ask there, with a 4-digit code to reply. Only your own messages are read, but anyone using your Telegram account could ask too.
 - **Backup and sync** (⚙ Settings): an encrypted backup of memories, to-dos, automations and settings, locked with your passphrase (never kept). Save it in OneDrive or on a USB stick and restore it on another PC. Sign-ins stay on each PC.
 - **Smart home:** `HOME_ASSISTANT_URL` and `HOME_ASSISTANT_TOKEN` in `local_settings.py`. Lists devices; switching or dimming asks; it never locks, unlocks or arms anything.
 

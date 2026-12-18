@@ -2929,11 +2929,11 @@ import phone  # noqa: E402
 sent_p = []
 real_send_p, phone.send = phone.send, sent_p.append
 real_ask_p = phone.ASK
-phone.handle("hello there")  # not for LuckyLook
+phone.handle("   ")  # nothing asked
 assert sent_p == []
 phone.ASK = lambda q: phone.remote_answer(q, lambda x: "remote: " + str(permissions.CONFIRM(f"delete {x}")))
 got_p = []
-th = threading.Thread(target=lambda: phone.handle("Lucky, old.log"))
+th = threading.Thread(target=lambda: phone.handle("old.log"))  # (its own chat: no "lucky" needed)
 th.start()
 t = time.time()
 while not sent_p and time.time() - t < 5:
@@ -2949,7 +2949,7 @@ assert sent_p[-1] == "remote: True", sent_p
 assert permissions.CONFIRM is real_confirm  # (the phone's card is only for its own question)
 sent_p.clear()
 phone.CODE_SECONDS, real_code_s = 0.5, phone.CODE_SECONDS
-phone.handle("lucky remove it")  # no answer: Deny
+phone.handle("Lucky, remove it")  # no answer: Deny ("lucky, …" still works)
 phone.CODE_SECONDS = real_code_s
 assert sent_p[-1] == "remote: False", sent_p
 sent_p.clear()
@@ -2960,6 +2960,37 @@ phone.handle("lucky what time is it")
 assert "my limit" in sent_p[-1]
 phone._state["times"] = []
 phone.send, phone.ASK = real_send_p, real_ask_p
+# the companion chat: made once (a private group, only the user), reused, and made again if it was deleted or left
+import asyncio  # noqa: E402
+from telethon.tl.functions.channels import CreateChannelRequest  # noqa: E402
+with tempfile.TemporaryDirectory() as t18:
+    real_comp, phone.COMPANION = phone.COMPANION, Path(t18, "telegram-companion.json")
+    made_p, said_p, groups = [], [], {}
+
+    class FakeTg:
+        async def __call__(self, req):
+            assert isinstance(req, CreateChannelRequest) and req.megagroup and req.title == "LuckyLook"
+            g = types.SimpleNamespace(id=100 + len(made_p), left=False)
+            groups[g.id] = g
+            made_p.append(g.id)
+            return types.SimpleNamespace(chats=[g])
+
+        async def get_entity(self, peer):
+            if peer.channel_id not in groups:
+                raise ValueError("Could not find the input entity")
+            return groups[peer.channel_id]
+
+        async def send_message(self, chat, text):
+            said_p.append((chat.id, text))
+    fc = FakeTg()
+    first = asyncio.run(phone.companion_chat(fc))
+    assert made_p == [100] and said_p[0][0] == 100 and said_p[0][1].startswith(phone.REPLY_MARK)
+    assert asyncio.run(phone.companion_chat(fc)) is first and made_p == [100]  # reused
+    first.left = True
+    assert asyncio.run(phone.companion_chat(fc)).id == 101  # left it: a new one
+    del groups[101]
+    assert asyncio.run(phone.companion_chat(fc)).id == 102 and made_p == [100, 101, 102]  # deleted: a new one
+    phone.COMPANION = real_comp
 
 # ---- v3.0: encrypted backup and restore ----
 with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as t15:
@@ -3023,6 +3054,9 @@ permissions.CONFIRM = real_confirm
 # ---- schema upgrades from several threads at once (LuckyLook's start-up) never repeat a step ----
 with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as t17:
     errs_m = []
+    with closing(sqlite3.connect(Path(t17, "race.db"))) as con:  # (start-up finds the store already there, in WAL, at
+        con.execute("pragma journal_mode = wal")                  # an older version: switching to WAL is the one step
+                                                                   # that can't wait for a lock)
 
     def up():
         try:
