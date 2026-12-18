@@ -29,9 +29,11 @@ CONNECTED_READS = {"gmail": "google", "calendar": "google", "drive_files": "goog
                    "notion_search": "notion"}
 READS = {"find_files", "find_folders", "read_file", "list_dir", "list_tasks", *CONNECTED_READS}
 INTERNAL = {"compose", "daily_plan"}
-ACTS = {"write_file"}
+EXT = {"write_file": {".md", ".txt", ".docx", ".pdf"}, "email_reply_draft": {".eml"}, "event_proposal": {".ics"}}
+ACTS = set(EXT)  # each writes one new file on this PC; the drafts send and create nothing (drafts.py)
+REF_OK = {"write_file", "email_reply_draft"}  # whose text may be {"output_ref": <compose>}
+TEXT_FROM_COMPOSE = {"write_file"}  # whose text must be (a reply may say what the user said to say: it's shown in full)
 TOOLS = READS | INTERNAL | ACTS
-DOC_EXT = {".md", ".txt", ".docx", ".pdf"}
 LIMITS = {"limit": 25, "days": 30, "modified_within_days": 365}  # clamped, not refused
 ID = re.compile(r"[a-z0-9_]{1,32}")
 OUT_DIR = None  # where documents go by default; None: Documents\LuckyLook (the self-check sets a temp folder)
@@ -57,7 +59,7 @@ def unquote_ref(v):
 
 NAMED = {"calendar": r"meeting|appointment|calendar|schedule|call with", "gmail": r"e-?mails?|inbox|gmail",
          "github": r"github|issues|pull requests?", "drive_files": r"google drive|\bdrive\b", "notion_search": r"notion",
-         "list_tasks": r"to-?dos?|my tasks"}  # the request names it: the plan reads it (when it's available)
+         "list_tasks": r"to-?dos?|my tasks", "email_reply_draft": r"\b(draft|write|prepare)\b.*\b(reply|response)\b"}  # the request names it: the plan reads it (when it's available)
 WANTS_FILE = re.compile(r"(?i)\b(save[ds]?|note|document|doc|word|pdf|markdown|file it)\b")
 
 def allowed_folders(goal):
@@ -116,9 +118,9 @@ def validate(plan, goal, ran=(), whole=True):
         args.update({k: unquote_ref(v) for k, v in args.items()})
         refs = {k: v for k, v in args.items() if is_ref(v)}
         for k, v in refs.items():
-            if tool != "write_file" or k != "text" or set(v) != {"output_ref"} or v["output_ref"] not in deps \
+            if tool not in REF_OK or k != "text" or set(v) != {"output_ref"} or v["output_ref"] not in deps \
                     or seen.get(v["output_ref"]) not in ("compose", "daily_plan"):
-                errs.append(f"{where}: {k} can't be a reference (only write_file's text can be "
+                errs.append(f"{where}: {k} can't be a reference (only the text of write_file or email_reply_draft can be "
                             '{"output_ref": "<a compose step it depends on>"})')
         if tool == "compose":
             composes += 1
@@ -162,23 +164,27 @@ def validate(plan, goal, ran=(), whole=True):
                 errs.append(f"{where}: answers from the internet are off, so {tool} can't run")
             elif not connectors.connected(CONNECTED_READS[tool]):
                 errs.append(f"{where}: {tool} isn't connected")
-        if tool == "write_file":
+        if tool == "email_reply_draft" and not (settings.ONLINE and connectors.connected("google")):
+            errs.append(f"{where}: Gmail isn't available (not connected, or answers from the internet are off)")
+        if tool in ACTS:
             writes += 1
             path = args.get("path", "")
+            if not path:
+                errs.append(f"{where}: give path, the full path of the new file")
             if isinstance(path, str) and os.path.isabs(path):
                 folders = folders if folders is not None else allowed_folders(goal)
                 parent = os.path.normcase(os.path.dirname(os.path.abspath(path)))
-                if Path(path).suffix.lower() not in DOC_EXT:
-                    errs.append(f"{where}: a plan writes only {', '.join(sorted(DOC_EXT))} documents")
+                if Path(path).suffix.lower() not in EXT[tool]:
+                    errs.append(f"{where}: {tool} writes only {', '.join(sorted(EXT[tool]))} files")
                 elif not any(parent == f or parent.startswith(f + os.sep) for f in folders):
                     errs.append(f"{where}: a plan may write only under Documents\\LuckyLook, a project's folder or a "
                                 "folder the request names")
                 elif os.path.exists(path) and sid not in ran:
                     errs.append(f"{where}: {path} already exists (a plan only writes new files)")
-            if not is_ref(args.get("text")):  # text written now would be made up: nothing has been read yet
+            if tool in TEXT_FROM_COMPOSE and not is_ref(args.get("text")):  # text written now would be made up
                 errs.append(f'{where}: text must be {{"output_ref": "<a compose step>"}}, the text written from what was read')
-    if whole and steps and isinstance(steps[-1], dict) and steps[-1].get("tool") not in ("compose", "daily_plan", "write_file"):
-        errs.append("the last step must be compose (the answer), daily_plan or write_file: reading alone answers nothing")
+    if whole and steps and isinstance(steps[-1], dict) and steps[-1].get("tool") not in {"compose", "daily_plan"} | ACTS:
+        errs.append("the last step must be compose (the answer), daily_plan, write_file or a draft: reading alone answers nothing")
     used = {s.get("tool") for s in steps if isinstance(s, dict)}
     for tool, words in NAMED.items():
         on = tool not in CONNECTED_READS or settings.ONLINE and connectors.connected(CONNECTED_READS[tool])
@@ -212,7 +218,7 @@ def describe(plan):
         what = ", ".join(f"{k}: {str(v)[:80]}" for k, v in shown.items())
         after = f" (after {', '.join(s['depends_on'])})" if s["depends_on"] else ""
         lines.append(f"{i}. {s['tool'].replace('_', ' ')}{' — ' + what if what else ''}{after}")
-    out = [s["args"]["path"] for s in steps if s["tool"] == "write_file"]
+    out = [s["args"].get("path") or f"a new file in {out_dir()}" for s in steps if s["tool"] in ACTS]
     if out:
         lines.append("Writes (each asks you first, showing the full text): " + "; ".join(out))
     if any(s["tool"] in CONNECTED_READS for s in steps):
@@ -255,6 +261,9 @@ def tool_notes():
                      "If the request needs one, reply with a question saying so.)")
     lines.append("(gmail, drive_files and notion_search list titles; add full: true to also get the text of the first 3, "
                  "when the result needs what they say.)")
+    lines.append("(To draft a reply: gmail with full: true finds and reads the email; compose writes the reply's body only; "
+                 "email_reply_draft takes the same Gmail search as query, text {\"output_ref\": <compose>} and a full .eml "
+                 "path. It sends nothing. event_proposal saves a .ics with a full path; it adds nothing to the calendar.)")
     lines.append("- compose(instruction: string): the model writes text (a brief, report, plan, summary) from ONLY the "
                  "results of the steps in its depends_on. It can't read anything itself.")
     lines.append("- daily_plan(): today's plan from the user's to-dos and reminders.")
@@ -310,6 +319,30 @@ def plan_with_model(request, problems=None):
 PLANNER = plan_with_model  # (swapped in the self-check: no model there)
 
 
+def repair(plan, request):
+    """A document whose text the planner wrote itself (before anything was read, so made up): that text is dropped
+    and a compose step writes it from what the plan reads, for the user's own request. Plain code, no model."""
+    steps = plan.get("steps") if isinstance(plan, dict) else None
+    if not isinstance(steps, list):
+        return plan
+    out = []
+    for s in steps:
+        if isinstance(s, dict) and s.get("tool") in TEXT_FROM_COMPOSE and isinstance(s.get("args"), dict) \
+                and isinstance(s["args"].get("text"), str) and not is_ref(unquote_ref(s["args"]["text"])):
+            composed = [x["id"] for x in out if isinstance(x, dict) and x.get("tool") == "compose" and isinstance(x.get("id"), str)]
+            reads = [x["id"] for x in out if isinstance(x, dict) and x.get("tool") in READS and isinstance(x.get("id"), str)]
+            if composed:  # it wrote the text already: use it
+                s = {**s, "args": {**s["args"], "text": {"output_ref": composed[-1]}},
+                     "depends_on": list(dict.fromkeys([*[d for d in s.get("depends_on", []) if isinstance(d, str)], composed[-1]]))}
+            elif reads:
+                cid = f"compose_{len(out) + 1}"
+                out.append({"id": cid, "tool": "compose", "args": {"instruction": request[:600]}, "depends_on": reads})
+                s = {**s, "args": {**s["args"], "text": {"output_ref": cid}},
+                     "depends_on": [*[d for d in s.get("depends_on", []) if isinstance(d, str)], cid]}
+        out.append(s)
+    return {**plan, "steps": out}
+
+
 def propose(request):
     """(plan, None) for a valid plan, ({"questions": [...]}, None) to ask first, or (None, why not)."""
     problems, text = None, ""
@@ -320,7 +353,7 @@ def propose(request):
         except ValueError:
             problems = (str(text)[:4000], ["it wasn't valid JSON"])
             continue
-        errs, fixed = validate(plan, request)
+        errs, fixed = validate(repair(plan, request), request)
         if not errs:
             return fixed, None
         problems = (str(text)[:4000], errs)

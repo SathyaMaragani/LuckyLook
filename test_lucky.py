@@ -814,7 +814,7 @@ settings.ONLINE = True
 assert set(permissions.RISK) == set(registry.FUNCS) and lucky.ACTIONS == {
     "open_item", "open_app", "open_website", "close_app", "move_item", "create_folder", "write_file", "edit_file",
     "run_command", "recycle_item", "send_message", "call", "telegram_download", "pc_controls", "remind_me", "remember",
-    "forget_memory", "add_task", "change_task", "use_window"}
+    "forget_memory", "add_task", "change_task", "use_window", "email_reply_draft", "event_proposal"}
 assert lucky.record(["a: ok"], ["b (denied)"]) == "\n\n⟨done: a: ok; not done: b (denied)⟩"
 assert lucky.record([], ["b (denied)"]) == "\n\n⟨nothing was done this turn: b (denied)⟩"
 assert lucky.RECORD.search("x" + lucky.record([], ["b (denied)"])) and lucky.RECORD.search("x" + lucky.record(["a"], ["b"]))
@@ -2163,6 +2163,14 @@ urllib.request.urlopen, settings.ROUTE = real_urlopen_p, settings_route
 # a write's reference must point at written text, not at a raw read
 bad(plan_of(("m", "gmail", {}, []), ("c", "compose", {"instruction": "x"}, ["m"]),
             ("w", "write_file", {"path": str(plans.OUT_DIR / "raw.md"), "text": {"output_ref": "m"}}, ["m", "c"])), "can't be a reference")
+# a note whose text the planner made up: replaced by a compose step from what's read (and checked as usual)
+fixed_plan = plans.repair(plan_of(("m", "gmail", {}, []), ("w", "write_file", {"path": str(plans.OUT_DIR / "n.md"), "text": "made up"}, ["m"])), "note of Priya's offer")
+assert [s["tool"] for s in fixed_plan["steps"]] == ["gmail", "compose", "write_file"] and fixed_plan["steps"][1]["depends_on"] == ["m"]
+assert fixed_plan["steps"][2]["args"]["text"] == {"output_ref": "compose_2"} and fixed_plan["steps"][1]["args"]["instruction"] == "note of Priya's offer"
+assert plans.validate(fixed_plan, "note of Priya's offer")[0] == []
+fixed_plan = plans.repair(plan_of(("m", "gmail", {}, []), ("c", "compose", {"instruction": "x"}, ["m"]),
+                                  ("w", "write_file", {"path": str(plans.OUT_DIR / "n.md"), "text": "made up"}, ["m"])), "x")
+assert [s["tool"] for s in fixed_plan["steps"]] == ["gmail", "compose", "write_file"] and fixed_plan["steps"][2]["args"]["text"] == {"output_ref": "c"}
 # the file appeared while the plan ran (after it was approved): checked again as it'll really run, so not overwritten
 race_md = plans.OUT_DIR / "Race.md"
 planner_says(json.dumps(plan_of(("todo", "list_tasks", {}, []), ("draft", "compose", {"instruction": "x"}, ["todo"]),
@@ -2206,6 +2214,97 @@ settings.ONLINE = True
 assert json.loads(next(l for l in reversed(settings.AUDIT.read_text(encoding="utf-8").splitlines()) if '"plan"' in l))["tool"] == "plan"
 plans.PLANNER, workflows.COMPOSE, permissions.CONFIRM = real_planner, real_compose, real_confirm
 connectors.call, connectors.google_token, connectors.GOOGLE_TOKEN = real_call, real_gtoken, real_gfile
+for k, v in real_creds.items():
+    setattr(settings, k, v) if v is not None else delattr(settings, k)
+
+# v2.1 phase C: drafts on this PC only. Recipient, subject and thread from the real email (found again), never the
+# model; two senders: asks which; nothing is ever sent (no request carries a body); denied: no file
+import drafts
+import email as email_lib
+import email.policy as email_policy
+real_google_d, real_connected_d, google_asked, cards = connectors.google, connectors.connected, [], []
+MAIL_HEADS = {"m1": [("From", "Priya <priya@acme.test>"), ("Reply-To", "deals@acme.test"), ("Subject", "Renewal"),
+                     ("Message-ID", "<m1@acme.test>")],
+              "m2": [("From", "Priya <priya@acme.test>"), ("Subject", "Earlier"), ("Message-ID", "<m2@acme.test>")],
+              "m3": [("From", "Shop <s@shop.test>"), ("Subject", "Order")]}
+mail_hits = {"acme": ["m1", "m2"], "anyone": ["m1", "m3"]}
+def fake_google_d(path, **q):
+    google_asked.append((path, q))
+    if path == "gmail/v1/users/me/messages":
+        return {"messages": [{"id": i} for i in mail_hits.get(q["q"], [])]}
+    if path.startswith("gmail/v1/users/me/messages/"):
+        return {"payload": {"headers": [{"name": k, "value": v} for k, v in MAIL_HEADS[path.rsplit("/", 1)[1]]]}}
+    if path.startswith("calendar/v3"):
+        return {"items": [{"start": {"dateTime": "2026-12-22T15:30:00+05:30"}, "summary": "Dentist"}]}
+    raise AssertionError(path)
+connectors.google, connectors.connected = fake_google_d, lambda service: True
+permissions.CONFIRM = lambda text: cards.append(text) or True
+reply = plans.OUT_DIR / "Re Renewal.eml"
+out = execution.run_tool("email_reply_draft", {"query": "acme", "text": "Thanks Priya, two years works for us.", "path": str(reply)})
+assert out.status == "allowed" and "nothing was sent" in out, out
+assert "NOT sent" in cards[-1] and "To: deals@acme.test" in cards[-1] and "two years works" in cards[-1], cards[-1]
+saved = email_lib.message_from_bytes(reply.read_bytes(), policy=email_policy.default)
+assert saved["To"] == "deals@acme.test" and saved["Subject"] == "Re: Renewal" and saved["X-Unsent"] == "1"  # Reply-To wins
+assert saved["In-Reply-To"] == "<m1@acme.test>" and saved.get_content().strip() == "Thanks Priya, two years works for us."
+assert all(p.startswith(("gmail/v1/users/me/messages", "calendar")) for p, _ in google_asked)  # only reads were asked
+cards.clear()
+out = execution.run_tool("email_reply_draft", {"query": "anyone", "text": "x", "path": str(plans.OUT_DIR / "two.eml")})
+assert "more than one person" in out and not cards and not (plans.OUT_DIR / "two.eml").exists(), out  # whose email?
+out = execution.run_tool("email_reply_draft", {"query": "acme", "text": "x", "path": str(reply)})
+assert "already exists" in out and not cards
+assert execution.run_tool("email_reply_draft", {"query": "acme", "text": "x", "path": "reply.eml"}).status == "error"
+permissions.CONFIRM = lambda text: cards.append(text) and False
+out = execution.run_tool("email_reply_draft", {"query": "acme", "text": "x", "path": str(plans.OUT_DIR / "no.eml")})
+assert out.status == "denied" and not (plans.OUT_DIR / "no.eml").exists()
+permissions.CONFIRM = lambda text: cards.append(text) or True
+settings.ONLINE = False
+assert "internet are off" in execution.run_tool("email_reply_draft", {"query": "acme", "text": "x"})
+settings.ONLINE = True
+# a meeting proposal: its clash said, attendees warned about, nothing added to a calendar
+cards.clear()
+ics = plans.OUT_DIR / "Review.ics"
+out = execution.run_tool("event_proposal", {"title": "Review, Q4", "start": "2026-12-22 15:00", "minutes": 60,
+                                            "attendees": "priya@acme.test", "path": str(ics)})
+assert out.status == "allowed" and "clashes with: 15:30 Dentist" in out and "nothing was added" in out, out
+assert "NOT added to any calendar" in cards[-1] and "invites them" in cards[-1]
+body_ics = ics.read_bytes().decode()
+assert "SUMMARY:Review\\, Q4" in body_ics and "ATTENDEE;RSVP=TRUE:mailto:priya@acme.test" in body_ics and "DTSTART:" in body_ics
+assert body_ics.count("BEGIN:VEVENT") == 1 and body_ics.endswith("END:VCALENDAR\r\n")
+q = google_asked[-1][1]
+assert google_asked[-1][0].startswith("calendar/v3") and q["timeMin"].startswith("2026-12-22T15:00")  # its own window
+for bad_args, words in (({"title": "x", "start": "next tuesday"}, "start must be"), ({"title": "x", "start": "2026-12-22 15:00", "minutes": 0}, "minutes"),
+                        ({"title": "x", "start": "2026-12-22 15:00", "attendees": "bob"}, "not email addresses")):
+    assert words in execution.run_tool("event_proposal", bad_args), bad_args
+connectors.connected = lambda service: False
+cards.clear()
+out = execution.run_tool("event_proposal", {"title": "Solo", "start": "2026-12-23 09:00", "path": str(plans.OUT_DIR / "Solo.ics")})
+assert "not checked (Google Calendar isn't connected)" in out and "invites" not in cards[-1], out
+assert not registry.OPTIONAL["email_reply_draft"]() and "event_proposal" not in registry.OPTIONAL  # (always offered)
+# in a plan: read the email in full, compose the reply, save the draft; the draft tools need a full path
+connectors.connected = lambda service: True
+errs, _ = plans.validate(plan_of(("m", "gmail", {"query": "acme", "full": True}, []), ("c", "compose", {"instruction": "reply"}, ["m"]),
+                                 ("d", "email_reply_draft", {"query": "acme", "text": {"output_ref": "c"}}, ["c"])), "draft a reply")
+assert any("give path" in e for e in errs), errs
+bad(plan_of(("m", "gmail", {"full": True}, []), ("c", "compose", {"instruction": "reply"}, ["m"])), "include a email_reply_draft step", goal="draft a reply to Priya")
+bad(plan_of(("e", "event_proposal", {"title": "x", "start": "2026-12-22 15:00", "path": str(plans.OUT_DIR / "x.md")}, [])), "writes only .ics")
+assert plans.validate(plan_of(("m", "gmail", {"full": True}, []), ("d", "email_reply_draft", {"query": "acme",
+    "text": "We accept the two-year term.", "path": str(plans.OUT_DIR / "r.eml")}, ["m"])), "draft a reply saying we accept")[0] == []
+for k in ("GITHUB_TOKEN", "NOTION_TOKEN", "GOOGLE_CLIENT_ID"):
+    setattr(settings, k, "x")
+real_planner_d, real_compose_d = plans.PLANNER, workflows.COMPOSE
+draft_path = plans.OUT_DIR / "Re Renewal plan.eml"
+planner_says(json.dumps(plan_of(("m", "gmail", {"query": "acme", "full": True}, []), ("c", "compose", {"instruction": "reply yes"}, ["m"]),
+                                ("d", "email_reply_draft", {"query": "acme", "text": {"output_ref": "c"}, "path": str(draft_path)}, ["c"]))))
+compose_says("Yes, two years works.")
+real_gmail_f = registry.FUNCS["gmail"]
+registry.FUNCS["gmail"] = lambda query="", limit=10, full=False: "1 emails:\n- Priya | Renewal\n  Full text: two years?"
+cards.clear()
+said = plans.make_and_run("draft a reply to Priya's renewal email")
+registry.FUNCS["gmail"] = real_gmail_f
+assert draft_path.exists() and "Saved the reply draft" in said and len(cards) == 2, said
+assert email_lib.message_from_bytes(draft_path.read_bytes(), policy=email_policy.default).get_content().strip() == "Yes, two years works."
+plans.PLANNER, workflows.COMPOSE, permissions.CONFIRM = real_planner_d, real_compose_d, real_confirm
+connectors.google, connectors.connected, connectors.call = real_google_d, real_connected_d, real_call
 for k, v in real_creds.items():
     setattr(settings, k, v) if v is not None else delattr(settings, k)
 

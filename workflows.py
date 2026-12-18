@@ -31,7 +31,7 @@ import settings
 import tasks
 
 READS = {"find_files", "find_folders", "read_file", "list_dir", "list_tasks"} | plans.READS  # (connected services too)
-ACTS = {"write_file", "create_folder", "move_item"}
+ACTS = {"write_file", "create_folder", "move_item", "email_reply_draft", "event_proposal"}
 INTERNAL = {"summarize", "daily_plan", "preview", "changes", "compose"}  # worked out here, no tool
 TOOLS = READS | ACTS | INTERNAL
 MAX_STEPS = 60
@@ -351,6 +351,9 @@ def check(tool, args):
         return True if there and gone else False if not there and not gone else None
     if tool == "create_folder":
         return os.path.isdir(args["path"])
+    if tool in ("email_reply_draft", "event_proposal"):  # (the tool read it back already; here: is it there)
+        p = Path(args["path"])
+        return p.is_file() and p.stat().st_size > 0
     if tool == "write_file":
         p = Path(args["path"])
         if p.suffix.lower() in (".docx", ".pdf"):  # (write_file read the document back already; here: is it there)
@@ -558,6 +561,8 @@ def timeline(wid):
                      + (f" — {s['status']}" if s["status"] != "succeeded" else "") + (f" ({note})" if note else ""))
         if s["tool"] in ("daily_plan", "changes", "compose") and s["status"] == "succeeded":
             final = s["result"]
+        if s["tool"] in ("email_reply_draft", "event_proposal") and s["status"] == "succeeded":
+            final = s["result"][0].upper() + s["result"][1:] + "."
         if s["tool"] == "write_file" and s["status"] == "succeeded":
             final = f"Saved {'it' if wf['template'] == 'plan' else 'the briefing'} to {s['args']['path']}."
         if s["evidence"] == "needs your answer":

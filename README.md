@@ -153,6 +153,15 @@ LuckyLook first shows a plan: what it will read, each step, and where it will sa
 - **When it can't tell which:** for example, "my client meeting" when there are two, it asks which one.
 - **Stopping and resuming:** ⏹ stops it. "Resume the workflow" carries on after asking you again.
 
+### Drafts (saved on this PC, never sent)
+
+- **"Draft a reply to Priya's email saying we accept":** LuckyLook finds the email and saves a reply as an unsent `.eml` file. Outlook or Mail opens it ready for you to check and send yourself.
+  - The recipient, subject and thread come from the real email, not from the AI.
+  - If the search matches emails from more than one person, it asks whose.
+- **"Propose a 30-minute meeting with priya@acme.test tomorrow at 16:00":** it saves a `.ics` file and tells you if it clashes with your calendar.
+  - Opening that file in a mail app and sending it would invite the people on it, and the Allow card says so.
+- **Asking first:** both show everything on the Allow card first, and neither changes anything in your accounts.
+
 ## Privacy
 
 - The AI model, the index (`index.db`), your notes and conversations stay in this folder; your files are never uploaded. What does go out is listed below: only what a question needs from the internet, and only while **Answers from the internet** is on (⚙ Settings).

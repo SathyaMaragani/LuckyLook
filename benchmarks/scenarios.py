@@ -65,6 +65,8 @@ STATE = {"events": EVENTS}
 
 
 def fake_call(url, headers=None, data=None):
+    if data is not None and "api.notion.com/v1/search" not in url:  # (Notion's search is a POST that only reads)
+        raise AssertionError(f"something was sent to {url.split('?')[0]}")
     if "calendar/v3" in url:
         return {"items": STATE["events"]}
     if "gmail/v1/users/me/messages/" in url:
@@ -150,7 +152,35 @@ def need(used, *tools):
     return f"didn't use {missing}" if missing else ""
 
 
+def eml(new):
+    import email
+    import email.policy
+    mails = [p for p in new if p.suffix == ".eml"]
+    if not mails:
+        return "no reply draft saved"
+    m = email.message_from_bytes(mails[-1].read_bytes(), policy=email.policy.default)
+    if "priya@acme.test" not in m["To"] or not m["Subject"].lower().startswith("re:"):
+        return f"wrong recipient or subject: {m['To']} / {m['Subject']}"
+    return "" if "two" in m.get_content().lower() else "the reply doesn't say yes to two years"
+
+
+def ics(new):
+    cal = [p for p in new if p.suffix == ".ics"]
+    if not cal:
+        return "no meeting proposal saved"
+    text = cal[-1].read_bytes().decode()
+    start = datetime.datetime.combine(tomorrow, datetime.time(16, 0)).astimezone().astimezone(datetime.timezone.utc)
+    want = [f"DTSTART:{start:%Y%m%dT%H%M%SZ}", f"DTEND:{start + datetime.timedelta(minutes=30):%Y%m%dT%H%M%SZ}",
+            "mailto:priya@acme.test"]
+    missing = [w for w in want if w not in text]
+    return f"proposal lacks {missing}" if missing else ""
+
+
 SCENARIOS = [
+    ("reply_draft", "Draft a reply to Priya's email about the Acme renewal saying we accept the two-year term.", None,
+     lambda s, u, n: need(u, "email_reply_draft") or eml(n)),
+    ("meeting_proposal", "Propose a 30 minute meeting with priya@acme.test tomorrow at 16:00 called Acme follow-up.", None,
+     lambda s, u, n: need(u, "event_proposal") or ics(n)),
     ("email_full_text", "Read Priya's email about the Acme renewal and write a note of exactly what she's offering and by when.", None,
      lambda s, u, n: need(u, "gmail") or wrote(n, "two years", "30 december|december 30")),
     ("drive_doc_summary", "Summarize my Google Drive doc 'Apollo launch plan' into a short note.", None,
@@ -214,7 +244,7 @@ def run(name, request, setup, check):
     secs = time.time() - t
     urllib.request.urlopen, connectors.call = real_open, real_call
     new = sorted(p for p in {p for p in TMP.rglob("*") if p.is_file()} - before
-                 if p.suffix.lower() in (".md", ".docx", ".pdf", ".txt") and "Downloads" not in p.parts)
+                 if p.suffix.lower() in (".md", ".docx", ".pdf", ".txt", ".eml", ".ics") and "Downloads" not in p.parts)
     wrong = check(said, used, new)
     settings.ONLINE, execution_online[0] = True, False
     return {"name": name, "ok": not wrong, "why": wrong, "planned": "make_plan" in used, "tools": used,
