@@ -43,7 +43,7 @@ def start_apps():
     return {n.lower(): n for n in _apps[1]}
 
 
-PLAN_VERB = re.compile(r"(please )?(prepare|write|make|create|draft|put together|compile|summari[sz]e|go through|turn)\b")
+PLAN_VERB = re.compile(r"(please )?(prepare|write|make|create|draft|put together|compile|summari[sz]e|go through|turn|read)\b")
 PLAN_THING = re.compile(r"\b(brief|briefing|report|plan|digest|note|summary|document|doc|checklist)\b")
 PLAN_SOURCE = re.compile(r"\b(meetings?|e-?mails?|inbox|calendar|github|issues|drive|notion|to-?dos|tasks|files?|folder|"
                          r"project|week|save[ds]?|word|pdf|markdown)\b")

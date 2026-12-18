@@ -253,6 +253,8 @@ def tool_notes():
         lines.append(f"(Not available now: {', '.join(off)}"
                      f"{' — answers from the internet are off' if not settings.ONLINE else ' — not connected'}. "
                      "If the request needs one, reply with a question saying so.)")
+    lines.append("(gmail, drive_files and notion_search list titles; add full: true to also get the text of the first 3, "
+                 "when the result needs what they say.)")
     lines.append("- compose(instruction: string): the model writes text (a brief, report, plan, summary) from ONLY the "
                  "results of the steps in its depends_on. It can't read anything itself.")
     lines.append("- daily_plan(): today's plan from the user's to-dos and reminders.")

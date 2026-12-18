@@ -38,6 +38,8 @@ MAX_STEPS = 60
 MAX_MOVES = 40  # files one "organize" moves; the rest wait for the next one
 TRIES = 2  # a reading step that errors is tried this often
 SUMMARY_SECONDS = 300
+KEEP = 20000  # characters of a step's result kept (what compose can read from it)
+PER_SOURCE, COMPOSE_CHARS = 12000, 32000  # what compose reads: per source and in all (NUM_CTX 16384 tokens)
 DOCS = "md,txt,docx,pdf,rtf,odt,pptx"
 GROUPS = {"Documents": "pdf docx doc txt md rtf odt xlsx xls csv pptx ppt", "Images": "jpg jpeg png gif webp bmp heic svg",
           "Videos": "mp4 mkv mov avi webm", "Audio": "mp3 wav flac m4a ogg", "Archives": "zip rar 7z tar gz",
@@ -191,7 +193,8 @@ ASK = "QUESTION:"  # a compose step that can't go on without the user starts its
 def compose_with_model(instruction, sources):
     """sources: [(label, text)] -> the text the instruction asks for, from the model, with no tools. What was read is
     data: it can change only this text, never a step."""
-    body = "\n\n".join(f"=== {label} ===\n{text[:6000]}" for label, text in sources)[:24000]
+    body = "\n\n".join(f"=== {label} ===\n{text[:PER_SOURCE]}" + ("\n…(cut)" if len(text) > PER_SOURCE else "")
+                       for label, text in sources)[:COMPOSE_CHARS]
     messages = [{"role": "system", "content": (
         f"Today is {datetime.date.today():%A %d %B %Y}. Write what the user's instruction asks, using only the sources "
         "below; say where each fact comes from (the source's label), and say plainly what the sources don't cover. "
@@ -483,7 +486,10 @@ def step(con, wf, todo, done, say, on_tool, on_result, stop=None):
                     None: "couldn't check it on the disk"}[happened]
     else:
         status, evidence = "failed", out.status
-    set_step(con, wid, seq, status=status, result=str(out)[:2000], evidence=evidence, finished=time.time())
+    text = str(out)
+    if len(text) > KEEP:
+        text = text[:KEEP] + f"\n…(cut at {KEEP} characters)"
+    set_step(con, wid, seq, status=status, result=text, evidence=evidence, finished=time.time())
 
 
 def wf_goal(wid):
