@@ -1,7 +1,9 @@
 """Today: what's on (to-dos, reminders, workflows to finish), the user's projects, and what LuckyLook did lately.
 Everything comes from this PC (tasks.db, audit.jsonl, the project folders); nothing from accounts, no model.
 
-- "daily briefing" in the chat: the same, as text.
+- "daily briefing" in the chat: the same, as text, plus (asked for, so read then: never in the background) the next
+  24 hours of Google Calendar and unread important Gmail, each with when it was read, or why it couldn't be.
+- "end of day review": what got done today, what's left, what's due tomorrow (this PC only).
 - A daily briefing notification, at a time the user picks in Settings (off unless they do): a scheduled job of kind
   "briefing", worked out when it's due, read-only.
 - Suggestions (overdue to-dos, a workflow to resume, a reminder that may not have shown) can be switched off.
@@ -131,8 +133,32 @@ def snapshot():
             "updated": tasks.now_text(), "suggest": SUGGEST}
 
 
-def briefing():
-    """The daily briefing, as text (from the same sources)."""
+ACCOUNTS = (("calendar", {"days": 1}, "Next 24 hours (Google Calendar)"),
+            ("gmail", {"query": "is:unread is:important newer_than:2d", "limit": 5}, "Unread important email, last 2 days (Gmail)"))
+ACCOUNT_CHARS = 1500  # per source
+
+
+def from_accounts():
+    """The chat briefing's account sections: each read now, through run_tool (the same checks as any read), with the
+    time it was read or why not. Shown to the user only; never given to the model."""
+    import connectors
+    import execution
+    if not connectors.connected("google"):
+        return ["\nCalendar and email: Google isn't connected (Settings › Connect Google)."]
+    out = []
+    for tool, args, title in ACCOUNTS:
+        r = execution.run_tool(tool, args)
+        if r.status == "ok":
+            body = str(r).replace(connectors.UNTRUSTED, "").strip()
+            body = body if len(body) <= ACCOUNT_CHARS else body[:ACCOUNT_CHARS] + " …"
+            out.append(f"\n{title}, read {datetime.datetime.now():%H:%M}:\n{body}")
+        else:
+            out.append(f"\n{title}: not available now ({r.status}: {str(r).strip()[:120]})")
+    return out
+
+
+def briefing(accounts=True):
+    """The daily briefing, as text (from the same sources; accounts: also Calendar and Gmail, read now)."""
     s = snapshot()
     out = [f"**{datetime.date.today():%A %d %B}**"]
     t = s["tasks"]
@@ -149,14 +175,52 @@ def briefing():
         for p in s["projects"]:
             when = datetime.datetime.fromtimestamp(p["changed"]).strftime("%d %b %H:%M") if p["changed"] else "?"
             out.append(f"- {p['name']}: {p['open']} open to-dos, folder last changed {when}" + (" (folder missing)" if p["missing"] else ""))
+    if accounts:
+        out += from_accounts()
     if s["suggestions"]:
         out.append("\n" + " ".join(s["suggestions"]))
-    out.append(f"\n(From your to-do list, reminders, workflows and project folders on this PC, {s['updated'][11:16]}.)")
+    out.append(f"\n(From your to-do list, reminders, workflows and project folders on this PC, {s['updated'][11:16]}"
+               + (", and your Google account where shown." if accounts else ".") + ")")
+    return "\n".join(out)
+
+
+def end_of_day():
+    """The end-of-day review: done today, still open, due tomorrow, what LuckyLook did today. This PC only, no model."""
+    day, tomorrow = f"{datetime.date.today()}", f"{datetime.date.today() + datetime.timedelta(days=1)}"
+    done, flows = [], []
+    if settings.TASKS_DB.exists():
+        with closing(connect()) as con:
+            done = [t for (t,) in con.execute("select title from tasks where status = 'done' and substr(updated, 1, 10) = ? "
+                                              "order by updated", (day,))]
+            flows = con.execute("select id, goal, status from workflows where substr(updated, 1, 10) = ? order by id",
+                                (day,)).fetchall()
+    todo = tasks.open_tasks()
+    left = [t for t in todo if t["due"] and t["due"][:10] <= day]
+    nxt = [t for t in todo if t["due"] and t["due"][:10] == tomorrow]
+    rems = [j for j in tasks.jobs() if j["at"][:10] == tomorrow and j["status"] == "pending"]
+    acts = [a for a in activity(200) if a["at"][:10] == day]
+    out = [f"**End of {datetime.date.today():%A %d %B}**", f"\nDone today: {len(done)}"]
+    out += [f"- {t}" for t in done]
+    out.append(f"\nStill due (today or overdue): {len(left)}")
+    out += [f"- {t['title']} (due {t['due']})" for t in left]
+    if flows:
+        out.append("\nWorkflows today:")
+        out += [f"- w{i} {g} ({s})" for i, g, s in flows]
+    if acts:
+        counts = {}
+        for a in acts:
+            counts[a["status"]] = counts.get(a["status"], 0) + 1
+        out.append("\nActions today: " + ", ".join(f"{n} {s}" for s, n in sorted(counts.items())))
+    out.append(f"\nTomorrow: {len(nxt)} to-dos due, {len(rems)} reminders")
+    out += [f"- {t['title']}" for t in nxt] + [f"- {j['at'][11:]} {j['text']}" for j in rems]
+    if left and SUGGEST:
+        out.append("\nTo move what's left, say “plan my day” tomorrow, or snooze a to-do.")
+    out.append("\n(From your to-do list, reminders, workflows and LuckyLook's own action log on this PC.)")
     return "\n".join(out)
 
 
 def summary_line():
-    """The scheduled briefing's notification (short)."""
+    """The scheduled briefing's notification (short; this PC only: nothing is read from accounts in the background)."""
     s = snapshot()
     t = s["tasks"]
     bits = [f"{len(t['due'])} to-dos due today", f"{len(s['reminders_today'])} reminders"]

@@ -190,7 +190,10 @@ def tick(now, notify):
     with closing(connect()) as con:
         due = con.execute("select id from jobs where status in ('pending', 'due') and due_utc <= ? order by due_utc",
                           (now,)).fetchall()
+        import modes
         for (jid,) in due:
+            if modes.CURRENT == "gaming" and con.execute("select kind from jobs where id = ?", (jid,)).fetchone()[0] == "briefing":
+                continue  # not while a game runs (like quiet hours, for the briefing only: reminders still show)
             con.execute("begin immediate")
             claimed = con.execute("update jobs set status = 'running', lease_until = ?, attempts = attempts + 1 "
                                   "where id = ? and status in ('pending', 'due')", (now + LEASE, jid)).rowcount

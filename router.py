@@ -157,6 +157,9 @@ def route(question, history=()):
         return "connections", {}, None
     if re.fullmatch(r"((give me |show me )?(my |the |a )?(daily|morning) briefing|brief me on (my |the )?day|what'?s on (for )?today)", q):
         return "today", {"do": "briefing"}, None
+    if re.fullmatch(r"((give me |show me |do )?(my |an |the )?end[- ]of[- ](the[- ])?day (review|summary|recap)|review my day|"
+                    r"how did (my|the) day go|what did i (get done|finish|do) today)", q):
+        return "today", {"do": "end"}, None
     m = re.fullmatch(r"(?i)(add|track|save) (a |the )?project (called |named )?(.+?) (at|in) ([a-z]:\\[^?!*\"<>|]*?)[.!]*", question.strip())
     if m:
         return "today", {"do": "add", "name": m[4], "path": m[6]}, None
@@ -229,7 +232,7 @@ def run(hit, on_tool=lambda n, a: None, on_result=lambda n, out: None, say=lambd
     """Does a route() hit through execution.run_tool. Returns what to tell the user."""
     name, args, said = hit
     if name == "today":  # the user's own words: a briefing, or a project record (no Allow needed, nothing on disk changes)
-        return {"briefing": lambda: today.briefing(), "add": lambda: today.add_project(args["name"], args["path"]),
+        return {"briefing": lambda: today.briefing(), "end": lambda: today.end_of_day(), "add": lambda: today.add_project(args["name"], args["path"]),
                 "remove": lambda: today.remove_project(args["name"])}[args["do"]]()
     if name == "make_plan":  # each of its steps goes through execution.run_tool, after the plan is approved
         on_tool(name, args)

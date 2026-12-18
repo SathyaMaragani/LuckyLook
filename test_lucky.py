@@ -42,6 +42,7 @@ import tool_select  # noqa: E402
 import tasks  # noqa: E402
 import workflows  # noqa: E402
 import today  # noqa: E402
+import connectors  # noqa: E402
 import settings  # noqa: E402
 import tools_actions  # noqa: E402
 import tools_chat  # noqa: E402
@@ -1449,6 +1450,44 @@ assert not any(g.startswith("Today") for g in tasks.tick(at + 3 * 86400 + 60, la
 permissions.CONFIRM = allow
 assert execution.run_tool("change_task", {"item": f"r{bj['id']}", "action": "snooze", "minutes": 5}).startswith("error: that's the daily briefing")
 assert today.schedule("") == "" and today.briefing_time() == ""
+# ---- v2.1 phase E: the chat briefing reads Calendar and Gmail when asked (never the notification); end of day ----
+reads = []
+def fake_read(name, text):
+    def f(**args):
+        reads.append((name, args))
+        return text + "\n" + connectors.UNTRUSTED
+    return f
+real_funcs, real_connected = dict(registry.FUNCS), connectors.connected
+registry.FUNCS["calendar"] = fake_read("calendar", "1 events in the next 1 days:\n- 2027-01-05 10:00 Acme sync")
+registry.FUNCS["gmail"] = fake_read("gmail", "- from Priya: Contract question")
+connectors.connected = lambda service: service == "google"
+said = router.run(router.route("daily briefing", []))
+assert "Acme sync" in said and "Contract question" in said and "read " in said and connectors.UNTRUSTED not in said, said
+assert [n for n, _ in reads] == ["calendar", "gmail"] and reads[1][1]["query"].startswith("is:unread is:important")
+settings.ONLINE = False  # offline: says so per source, the rest still there
+said = today.briefing()
+assert said.count("not available now (offline") == 2 and "To-dos:" in said, said
+settings.ONLINE = True
+n = len(reads)
+assert today.schedule("08:00") == "08:00"  # the notification: this PC only, nothing read from accounts
+bj = next(j for j in tasks.jobs() if j["text"] == "Daily briefing")
+at = datetime.datetime.strptime(bj["at"], tasks.FMT).timestamp()
+real_mode, modes.CURRENT = modes.CURRENT, "gaming"
+assert tasks.tick(at, lambda t: None) == [] and bj["id"] in [j["id"] for j in tasks.jobs()]  # held while a game runs
+modes.CURRENT = real_mode
+assert any(g.startswith("Today: ") for g in tasks.tick(at, lambda t: None)) and len(reads) == n
+today.schedule("")
+connectors.connected = lambda service: False
+assert "Google isn't connected" in today.briefing() and len(reads) == n
+registry.FUNCS.clear(); registry.FUNCS.update(real_funcs); connectors.connected = real_connected
+# end of day: done today, what's left, tomorrow; this PC only
+inv = re.search(r"\bt(\d+)\b", tasks.add_task("send the invoice"))[0]
+assert "done" in tasks.change_task(inv, "done").lower()
+tasks.add_task("book the venue", due=f"{datetime.date.today() + datetime.timedelta(days=1)}")
+for q in ["end of day review", "How did my day go?", "what did I get done today"]:
+    assert router.route(q, []) == ("today", {"do": "end"}, None), q
+said = router.run(router.route("end of day review", []))
+assert "- send the invoice" in said and "book the venue" in said and "renew the passport form" in said, said
 # v2.2: what changed in a project (its files of the last week, its open to-dos; read-only, no model)
 (proj / "spec.md").write_text("new spec", encoding="utf-8")
 indexer.update({str(proj / "spec.md")}, log=lambda *a, **k: None)
