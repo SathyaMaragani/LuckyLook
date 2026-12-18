@@ -29,7 +29,7 @@ CONNECTED_READS = {"gmail": "google", "calendar": "google", "drive_files": "goog
                    "notion_search": "notion"}
 READS = {"find_files", "find_folders", "read_file", "list_dir", "list_tasks", *CONNECTED_READS}
 INTERNAL = {"compose", "daily_plan"}
-EXT = {"write_file": {".md", ".txt", ".docx", ".pdf"}, "email_reply_draft": {".eml"}, "event_proposal": {".ics"}}
+EXT = {"write_file": {".md", ".txt", ".docx", ".pdf", ".xlsx", ".pptx"}, "email_reply_draft": {".eml"}, "event_proposal": {".ics"}}
 ACTS = set(EXT)  # each writes one new file on this PC; the drafts send and create nothing (drafts.py)
 REF_OK = {"write_file", "email_reply_draft"}  # whose text may be {"output_ref": <compose>}
 TEXT_FROM_COMPOSE = {"write_file"}  # whose text must be (a reply may say what the user said to say: it's shown in full)

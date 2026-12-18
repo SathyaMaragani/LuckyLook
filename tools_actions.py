@@ -84,6 +84,8 @@ def to_recycle_bin(path):
 def write_file(path: str, text: str):
     """Create a file with this text: code, notes, a list, anything (e.g. path D:\\Code\\hello.py, text: the whole program).
     A path ending .docx or .pdf makes a Word or PDF document: # headings, - bullets and **bold** in the text are formatted.
+    .xlsx makes a spreadsheet from Markdown tables (| a | b |), a sheet per ## heading; numbers stay numbers and a cell
+    may be a formula like =SUM(B2:B9). .pptx makes slides: # title slide, then a slide per ## heading, its lines as bullets.
     path: the full path; missing folders are created. If the file exists, the old one goes to the Recycle Bin first.
     Asks the user first, showing them the text."""
     if os.path.isdir(path):
@@ -99,6 +101,10 @@ def write_file(path: str, text: str):
     text = text if text.endswith("\n") else text + "\n"
     if Path(path).suffix.lower() in (".docx", ".pdf"):
         return document(path, text, old)
+    if Path(path).suffix.lower() == ".xlsx":
+        return spreadsheet(path, text, old)
+    if Path(path).suffix.lower() == ".pptx":
+        return slides(path, text, old)
     Path(path).write_text(text, encoding="utf-8")
     if Path(path).read_text(encoding="utf-8") != text:
         return permissions.Failed(f"wrote {path}, but reading it back gave different text")
@@ -162,6 +168,112 @@ def document(path, text, old):
     if plain and plain[0].split()[0] not in found:
         return permissions.Failed(f"wrote {path}, but reading it back didn't find its text")
     return f"{'replaced' if old else 'created'} {path} ({len(parts)} headings and paragraphs)"
+
+
+FORMULA_FUNCS = {"SUM", "AVERAGE", "MIN", "MAX", "COUNT", "COUNTA", "ROUND", "IF", "ABS", "SUMIF", "COUNTIF"}
+
+
+class Text(str):
+    """A cell that must stay text, even if it starts with "=" (written as a plain string: never run)."""
+
+
+def cell(value):
+    """A table cell's text → what goes in the sheet: a number, a safe formula, or text. A formula may only do
+    arithmetic and FORMULA_FUNCS on this workbook's cells: no links to other files or the web (=WEBSERVICE,
+    =HYPERLINK, [book.xlsx]A1, DDE "cmd|"), which a document read earlier could have slipped into the text."""
+    v = re.sub(r"\*\*(.+?)\*\*", r"\1", value.strip())
+    if v.startswith("="):
+        bare = re.sub(r'"[^"]*"', "", v[1:])
+        words = {w.upper() for w in re.findall(r"[A-Za-z_]+", re.sub(r"\$?[A-Za-z]{1,3}\$?\d+", "", bare))}
+        safe = words <= FORMULA_FUNCS and re.fullmatch(r'[A-Za-z0-9_:+\-*/().,<>=$% "]*', v[1:])
+        return v if safe else Text(v)
+    num = v.replace(",", "")
+    for kind in (int, float):
+        try:
+            return kind(num.lstrip("$₹€£").rstrip("%")) / (100 if num.endswith("%") else 1) if num else ""
+        except ValueError:
+            pass
+    return Text(v) if v.startswith(("+", "-", "@")) else v
+
+
+def spreadsheet(path, text, old):
+    """Writes an .xlsx (openpyxl): each Markdown table a block of rows, on the sheet of the ## heading above it; other
+    lines go in column A. Header rows bold, columns sized. Reads it back."""
+    import openpyxl
+    from openpyxl.styles import Font
+    wb = openpyxl.Workbook()
+    ws, rows, header = wb.active, 0, True
+    ws.title = "Sheet1"
+    for line in text.splitlines():
+        s = line.strip()
+        m = re.match(r"#{1,3}\s+(.*)", s)
+        if m:
+            name = re.sub(r"[\\/*?:\[\]]", "", m[1])[:31] or "Sheet"
+            if rows or ws.title != "Sheet1":
+                ws = wb.create_sheet()
+            ws.title, rows, header = name if name not in wb.sheetnames else f"{name[:28]} {len(wb.sheetnames)}", 0, True
+            continue
+        if not s:
+            header = True
+            continue
+        if s.startswith("|"):
+            cells = [c for c in s.strip("|").split("|")]
+            if all(re.fullmatch(r"\s*:?-{2,}:?\s*", c) for c in cells):
+                continue  # the |---|---| line
+            values = [cell(c) for c in cells]
+        else:
+            values = [cell(s)]
+        ws.append(values)
+        for c, v in zip(ws[ws.max_row], values):
+            if isinstance(v, Text):
+                c.data_type = "s"
+        rows += 1
+        if header:
+            for c in ws[ws.max_row]:
+                c.font = Font(bold=True)
+            header = False
+    for sheet in wb.worksheets:
+        for col in sheet.columns:
+            sheet.column_dimensions[col[0].column_letter].width = min(60, max(8, *(len(str(c.value or "")) + 2 for c in col)))
+    wb.save(path)
+    back = openpyxl.load_workbook(path)
+    filled = sum(1 for sh in back.worksheets for row in sh.iter_rows() for c in row if c.value not in (None, ""))
+    if not filled:
+        return permissions.Failed(f"wrote {path}, but reading it back found no cells")
+    return f"{'replaced' if old else 'created'} {path} ({len(back.sheetnames)} sheets, {filled} cells; formulas are worked out when it's opened in Excel)"
+
+
+def slides(path, text, old):
+    """Writes a .pptx (python-pptx): # line the title slide, each ## heading a slide with the lines under it as
+    bullets. Reads it back."""
+    from pptx import Presentation
+    deck, slide, made = Presentation(), None, []
+    for kind, words in blocks(text):
+        words = re.sub(r"\*\*(.+?)\*\*", r"\1", words)
+        if kind == "h1" and not made:
+            slide = deck.slides.add_slide(deck.slide_layouts[0])
+            slide.shapes.title.text = words
+        elif kind[0] == "h" or slide is None:
+            slide = deck.slides.add_slide(deck.slide_layouts[1])
+            slide.shapes.title.text = words if kind[0] == "h" else ""
+            if kind[0] != "h":
+                slide.placeholders[1].text_frame.text = words
+        else:
+            body = slide.placeholders[1].text_frame if len(slide.placeholders) > 1 else None
+            if body is None:  # the title slide: its subtitle
+                slide = deck.slides.add_slide(deck.slide_layouts[1])
+                body = slide.placeholders[1].text_frame
+            if body.text:
+                body.add_paragraph().text = words
+            else:
+                body.text = words
+        made.append(words)
+    deck.save(path)
+    back = Presentation(path)
+    found = " ".join(sh.text_frame.text for s in back.slides for sh in s.shapes if sh.has_text_frame)
+    if made and made[0].split()[0] not in found:
+        return permissions.Failed(f"wrote {path}, but reading it back didn't find its text")
+    return f"{'replaced' if old else 'created'} {path} ({len(back.slides)} slides)"
 
 
 def shorten(text, prefix=""):

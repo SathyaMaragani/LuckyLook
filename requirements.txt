@@ -11,3 +11,5 @@ telethon
 python-docx
 fpdf2
 uharfbuzz
+openpyxl
+python-pptx

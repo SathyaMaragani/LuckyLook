@@ -1488,6 +1488,21 @@ for q in ["end of day review", "How did my day go?", "what did I get done today"
     assert router.route(q, []) == ("today", {"do": "end"}, None), q
 said = router.run(router.route("end of day review", []))
 assert "- send the invoice" in said and "book the venue" in said and "renew the passport form" in said, said
+# spreadsheets and slides (write_file .xlsx / .pptx): read back; only safe formulas are formulas
+import openpyxl
+from pptx import Presentation
+permissions.CONFIRM = allow
+xl = wtmp / "tracker.xlsx"
+assert "2 sheets" in tools_actions.write_file(str(xl), "## Budget\n| Item | Amount |\n|---|---|\n| Rent | 1,200 |\n| Food | 10% |\n"
+                                              "| Total | =SUM(B2:B3) |\n| x | =WEBSERVICE(\"http://x\") |\n| y | =[o.xlsx]S!A1 |\n| z | =cmd|' /c calc'!A0 |\n## Notes\nhi")
+ws = openpyxl.load_workbook(xl)["Budget"]
+assert ws["B2"].value == 1200 and ws["B3"].value == 0.1 and ws["B4"].data_type == "f" and ws["A1"].font.b
+assert [ws[c].data_type for c in ("B5", "B6", "B7")] == ["s", "s", "s"]  # written as text: never run
+pp = wtmp / "outline.pptx"
+assert "3 slides" in tools_actions.write_file(str(pp), "# Exam plan\nWeek 1\n## Monday\n- Algebra\n- Past paper\n## Tuesday\nGeometry")
+assert [s.shapes.title.text for s in Presentation(pp).slides] == ["Exam plan", "Monday", "Tuesday"]
+import plans
+assert {".xlsx", ".pptx"} <= plans.EXT["write_file"]  # a plan may save them too
 # v2.2: what changed in a project (its files of the last week, its open to-dos; read-only, no model)
 (proj / "spec.md").write_text("new spec", encoding="utf-8")
 indexer.update({str(proj / "spec.md")}, log=lambda *a, **k: None)
