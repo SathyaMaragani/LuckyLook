@@ -198,7 +198,11 @@ MCP_SERVERS = {"notes": {"command": [r"C:\Tools\notes-mcp.exe"],          # the 
 - **Voice:** after a spoken answer it listens a few more seconds for a follow-up (⚙ Settings › Voice). "Talk over it to interrupt" is off by default.
 - **Dictation and meetings:** "dictate" types what you say into the window you were in, after showing it. "Record the meeting" asks first, then "stop the meeting" writes a summary, action items and transcript note; the audio isn't kept.
 - **Audio, video and pictures:** "transcribe D:\Recordings\lecture.mp3" (then searchable), "find photos like this one", "what's in the left half of my screen?".
-- **Phone companion** (off; ⚙ Settings): ask from your phone in a Telegram chat called **LuckyLook**. Switching it on the first time makes that private group, with only you in it. Actions ask there, with a 4-digit code to reply. Only your own messages are read, but anyone using your Telegram account could ask too.
+- **Phone companion** (off; ⚙ Settings): ask from your phone through your own Telegram bot, which notifies you like any chat.
+  - **Setup:** in Telegram, message @BotFather and send `/newbot`. Put the token it gives in `local_settings.py` as `PHONE_BOT_TOKEN = "…"`, restart LuckyLook, open your bot and press **Start**, then switch the companion on.
+  - **Only you:** it answers only the Telegram account connected to LuckyLook (or `PHONE_OWNER_ID`), in a private chat. Messages sent while LuckyLook was off for more than 10 minutes are skipped.
+  - **Actions** ask there with **Allow** and **Deny** buttons. No answer in 5 minutes means Deny.
+  - **Nothing is opened on this PC:** LuckyLook asks Telegram for new messages. Anyone using your Telegram account could ask too.
 - **Backup and sync** (⚙ Settings): an encrypted backup of memories, to-dos, automations and settings, locked with your passphrase (never kept). Save it in OneDrive or on a USB stick and restore it on another PC. Sign-ins stay on each PC.
 - **Smart home:** `HOME_ASSISTANT_URL` and `HOME_ASSISTANT_TOKEN` in `local_settings.py`. Lists devices; switching or dimming asks; it never locks, unlocks or arms anything.
 

@@ -21,7 +21,6 @@ telegram.session
 telegram.session-journal
 telegram.json
 telegram.tmp
-telegram-companion.json
 audit.jsonl
 memory/
 

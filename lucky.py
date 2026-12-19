@@ -916,7 +916,7 @@ class Lucky:
             self.voice.say(reply, then=(lambda: self.follow_up(where)) if self.prefs.get("conversation", True) else None)
 
     def phone_ask(self, question):
-        """v3.0: a question from the phone (the LuckyLook chat in Telegram); its Allow cards go to the phone too."""
+        """v3.0: a question from the phone (the owner's Telegram bot); its Allow cards go to the phone too."""
         if not self.answering.acquire(timeout=120):
             return "LuckyLook is busy answering on the PC; ask again in a minute."
         try:
@@ -1188,7 +1188,7 @@ class Api:
         elif name == "barge":
             p["barge"] = voice.BARGE_IN = bool(value)
         elif name == "phone":
-            why = phone.start() if value else phone.stop()
+            why = phone.start(greet=True) if value else phone.stop()
             if why:
                 raise ValueError(why)
             p["phone"] = bool(value)

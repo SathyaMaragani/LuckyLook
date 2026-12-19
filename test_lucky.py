@@ -62,7 +62,7 @@ settings.TASKS_DB = settings.MEMORY_DB.with_name("tasks.db")  # nor tasks and re
 settings.REMINDERS = settings.MEMORY_DB.parent.parent / "reminders.json"
 # Never the owner's accounts: no real sign-in or token is visible to any test (each fakes its own service).
 connectors.GOOGLE_TOKEN = Path(tempfile.mkdtemp()) / "no-google-token.json"
-for k in ("GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "GITHUB_TOKEN", "NOTION_TOKEN", "TODOIST_TOKEN", "HOME_ASSISTANT_TOKEN"):
+for k in ("GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "GITHUB_TOKEN", "NOTION_TOKEN", "TODOIST_TOKEN", "HOME_ASSISTANT_TOKEN", "PHONE_BOT_TOKEN"):
     if hasattr(settings, k):
         setattr(settings, k, "")
 settings.MCP_SERVERS = {}
@@ -2923,74 +2923,78 @@ assert "beach car.jpg" in out and "cars.pdf" not in out, out
 tools_local.look_at_image, tools_local.search_meaning = real_look, real_meaning
 permissions.CONFIRM = real_confirm
 
-# ---- v3.0: the phone companion (Saved Messages): answers "lucky …", actions only with the right code ----
+# ---- v3.0: the phone companion (the owner's Telegram bot): only the owner, actions only after Allow ----
 import backup  # noqa: E402
 import phone  # noqa: E402
-sent_p = []
-real_send_p, phone.send = phone.send, sent_p.append
+assert phone.start().startswith("Make a bot first")  # no token: nothing starts
+calls_p = []
+
+
+def fake_bot(method, **params):
+    calls_p.append((method, params))
+    return {"username": "my_lucky_bot"} if method == "getMe" else True
+
+
+real_api_p, phone.api = phone.api, fake_bot
 real_ask_p = phone.ASK
+phone._state["owner"] = 42
+sent_p = lambda: [p["text"] for m, p in calls_p if m == "sendMessage"]  # noqa: E731
 phone.handle("   ")  # nothing asked
-assert sent_p == []
+assert calls_p == []
+now_p = int(time.time())
+# strangers, groups and old messages are ignored; only the owner's private messages are answered
+for upd in ({"message": {"from": {"id": 7}, "chat": {"type": "private"}, "date": now_p, "text": "status"}},
+            {"message": {"from": {"id": 42}, "chat": {"type": "group"}, "date": now_p, "text": "status"}},
+            {"message": {"from": {"id": 42}, "chat": {"type": "private"}, "date": now_p - 3600, "text": "status"}},
+            {"callback_query": {"id": "q0", "from": {"id": 7}, "data": "yes 0000"}}):
+    phone.dispatch(upd)
+time.sleep(0.3)
+assert calls_p == [], calls_p
 phone.ASK = lambda q: phone.remote_answer(q, lambda x: "remote: " + str(permissions.CONFIRM(f"delete {x}")))
-got_p = []
-th = threading.Thread(target=lambda: phone.handle("old.log"))  # (its own chat: no "lucky" needed)
+th = threading.Thread(target=lambda: phone.handle("old.log"))
 th.start()
 t = time.time()
-while not sent_p and time.time() - t < 5:
+while not sent_p() and time.time() - t < 5:
     time.sleep(0.05)
-code = re.search(r"yes (\d{4})", sent_p[0])[1]
-assert "May I delete old.log" in sent_p[0]
+card_p = [p for m, p in calls_p if m == "sendMessage"][0]
+assert "May I delete old.log" in card_p["text"] and card_p["chat_id"] == 42
+code = card_p["reply_markup"]["inline_keyboard"][0][0]["callback_data"].split()[1]
 phone.handle("yes 0000" if code != "0000" else "yes 0001")  # a wrong code approves nothing
 time.sleep(0.2)
-assert th.is_alive() and "No request is waiting" in sent_p[-1]
-phone.handle(f"YES {code}")
+assert th.is_alive() and "No request is waiting" in sent_p()[-1]
+phone.dispatch({"callback_query": {"id": "q1", "from": {"id": 42}, "data": f"yes {code}",
+                                   "message": {"chat": {"id": 42}, "message_id": 5}}})  # the Allow button
 th.join(5)
-assert sent_p[-1] == "remote: True", sent_p
+assert sent_p()[-1] == "remote: True", sent_p()
+assert ("answerCallbackQuery", {"callback_query_id": "q1", "text": "Allowed"}) in calls_p
+assert any(m == "editMessageReplyMarkup" for m, _ in calls_p)  # the buttons are gone after one press
 assert permissions.CONFIRM is real_confirm  # (the phone's card is only for its own question)
-sent_p.clear()
+calls_p.clear()
 phone.CODE_SECONDS, real_code_s = 0.5, phone.CODE_SECONDS
 phone.handle("Lucky, remove it")  # no answer: Deny ("lucky, …" still works)
 phone.CODE_SECONDS = real_code_s
-assert sent_p[-1] == "remote: False", sent_p
-sent_p.clear()
-phone.handle("lucky status")
-assert sent_p[0].startswith("Status at") and "mode:" in sent_p[0], sent_p
+assert sent_p()[-1] == "remote: False", sent_p()
+calls_p.clear()
+phone.handle("status")
+assert sent_p()[0].startswith("Status at") and "mode:" in sent_p()[0], sent_p()
 phone._state["times"] = [time.time()] * phone.PER_HOUR
-phone.handle("lucky what time is it")
-assert "my limit" in sent_p[-1]
+phone.handle("what time is it")
+assert "my limit" in sent_p()[-1]
 phone._state["times"] = []
-phone.send, phone.ASK = real_send_p, real_ask_p
-# the companion chat: made once (a private group, only the user), reused, and made again if it was deleted or left
-import asyncio  # noqa: E402
-from telethon.tl.functions.channels import CreateChannelRequest  # noqa: E402
-with tempfile.TemporaryDirectory() as t18:
-    real_comp, phone.COMPANION = phone.COMPANION, Path(t18, "telegram-companion.json")
-    made_p, said_p, groups = [], [], {}
-
-    class FakeTg:
-        async def __call__(self, req):
-            assert isinstance(req, CreateChannelRequest) and req.megagroup and req.title == "LuckyLook"
-            g = types.SimpleNamespace(id=100 + len(made_p), left=False)
-            groups[g.id] = g
-            made_p.append(g.id)
-            return types.SimpleNamespace(chats=[g])
-
-        async def get_entity(self, peer):
-            if peer.channel_id not in groups:
-                raise ValueError("Could not find the input entity")
-            return groups[peer.channel_id]
-
-        async def send_message(self, chat, text):
-            said_p.append((chat.id, text))
-    fc = FakeTg()
-    first = asyncio.run(phone.companion_chat(fc))
-    assert made_p == [100] and said_p[0][0] == 100 and said_p[0][1].startswith(phone.REPLY_MARK)
-    assert asyncio.run(phone.companion_chat(fc)) is first and made_p == [100]  # reused
-    first.left = True
-    assert asyncio.run(phone.companion_chat(fc)).id == 101  # left it: a new one
-    del groups[101]
-    assert asyncio.run(phone.companion_chat(fc)).id == 102 and made_p == [100, 101, 102]  # deleted: a new one
-    phone.COMPANION = real_comp
+# starting: needs the owner to have pressed Start in the bot; then it polls, and stopping ends the poll
+settings.PHONE_BOT_TOKEN, settings.PHONE_OWNER_ID = "x", 42
+phone.api = lambda method, **p: (_ for _ in ()).throw(RuntimeError("Telegram said 400 Bad Request: chat not found")) \
+    if method == "sendMessage" else {"username": "my_lucky_bot"}
+assert phone.start(greet=True) == "Open t.me/my_lucky_bot in Telegram, press Start, then switch this on again"
+polls_p = []
+phone.api = lambda method, **p: polls_p.append(method) or ({"username": "my_lucky_bot"} if method == "getMe" else
+                                                          [] if method == "getUpdates" else True)
+assert phone.start(greet=True) == "" and phone._state["on"]
+time.sleep(0.3)
+phone.stop()
+assert "getUpdates" in polls_p and polls_p.count("sendMessage") == 1
+settings.PHONE_BOT_TOKEN, settings.PHONE_OWNER_ID = "", 0
+phone.api, phone.ASK = real_api_p, real_ask_p
 
 # ---- v3.0: encrypted backup and restore ----
 with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as t15:

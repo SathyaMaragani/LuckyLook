@@ -76,7 +76,9 @@ HOME_ASSISTANT_TOKEN = ""  # its long-lived token (your profile › Security): p
 TODOIST_TOKEN = ""  # v2.2: Todoist › Settings › Integrations › Developer (local_settings.py)
 SKILL_CATALOGUE = ""  # v3.0: a folder of .luckyskill files to list and import from (e.g. one your team shares)
 TRUSTED_SKILL_KEYS = {}  # publishers whose signed skills you trust: {"name": "-----BEGIN RSA PUBLIC KEY-----..."}
-PHONE = False  # v3.0: answer "lucky …" messages you write in your Telegram Saved Messages (phone.py); Settings switches it
+PHONE = False  # v3.0: answer you from your phone through your own Telegram bot (phone.py); Settings switches it
+PHONE_BOT_TOKEN = ""  # from @BotFather (/newbot): put it in local_settings.py, never here
+PHONE_OWNER_ID = 0  # your Telegram user id; 0 = the account connected to LuckyLook (tray menu › Connect Telegram…)
 MCP_SERVERS = {}  # local MCP servers the owner chose (mcp_client.py): {} = none, and the tool isn't offered
 MEMORY_MEANING = False  # also recall memories by meaning (the local embedding model; v2.1 Phase D, see docs/v2.1-report.md)
 MEMORY = True  # saved memories: remembered and recalled (Settings › Memory switches it off)
