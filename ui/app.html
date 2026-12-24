@@ -3,7 +3,7 @@
 <link rel="stylesheet" href="style.css">
 </head>
 <body class="app">
-<div id="frost"></div><div id="glow"></div>
+<div id="frost"></div><canvas id="fx"></canvas><div id="glow"></div>
 <div class="app">
   <aside class="side">
     <div class="brand drag"><img src="LOGO.png" alt="">LuckyLook</div>
@@ -11,7 +11,7 @@
     <nav id="chats"></nav>
     <button class="newchat settings-btn" id="open-work"><i class="ic ic-folder"></i>Workspace</button>
     <button class="newchat settings-btn" id="open-settings" style="margin-top:0"><i class="ic ic-gear"></i>Settings</button>
-    <div class="side-foot" id="foot">Runs on this PC · nothing leaves it</div>
+    <div class="side-foot" id="foot">The AI runs on this PC</div>
   </aside>
   <main class="center">
     <div class="top drag">
@@ -135,7 +135,9 @@
         <div class="ringbox"><div class="ring" id="r-ram"></div><label id="ram-label">Memory</label></div>
         <div class="ringbox hidden" id="bat-box"><div class="ring" id="r-bat"></div><label id="bat-label">Battery</label></div>
       </div>
-      <div id="drives" style="margin-top:12px"></div>
+      <svg class="spark" id="spark" viewBox="0 0 100 34" preserveAspectRatio="none" role="img"><path class="fill"/><path class="line"/></svg>
+      <div class="sub" style="margin-bottom:10px">CPU, last 2 minutes</div>
+      <div id="drives"></div>
     </section>
     <section class="card">
       <h4><i class="ic ic-db"></i>Index</h4>
@@ -165,18 +167,11 @@ let chat = "";
 const SUGGEST = ["What's eating my disk?", "Play some lofi music", "Find my resume", "What was I working on yesterday?",
   "Why is my PC slow?", "Write a Python script that renames photos by date"];
 
-function empty() {
-  const e = el("div", "empty");
-  const img = e.appendChild(el("img"));
-  img.src = $(".brand img").src;
-  e.append(el("h1", "", "What can I find for you?"), el("p", "", "Files, apps, your screen, your PC's health — all answered on this PC."));
-  const s = e.appendChild(el("div", "suggest"));
-  for (const t of SUGGEST) s.appendChild(el("button", "", t)).onclick = () => send(t);
-  log.append(e);
-}
+const empty = () => LL.hero($(".brand img").src, "What can I find for you?", "Files, apps, your screen, your PC's health. All answered on this PC.", SUGGEST);
 
 async function chats() {
   const list = await api().chats(), nav = $("#chats");
+  nav.classList.toggle("first", !nav.children.length);  // they slide in once, not after every answer
   nav.innerHTML = "";
   const day = 86400, now = Date.now() / 1000;
   let group = "";
@@ -191,6 +186,7 @@ async function chats() {
     del.onclick = async (e) => { e.stopPropagation(); await api().delete(c.id); if (c.id === chat) fresh(); chats(); };
     row.onclick = () => openChat(c);
   }
+  [...nav.children].forEach((e, i) => e.style.setProperty("--n", Math.min(i, 14)));
 }
 
 async function openChat(c) {
@@ -212,6 +208,7 @@ function fresh() {
   log.innerHTML = "";
   empty();
   chats();
+  grow();
   q.focus();
 }
 
@@ -370,10 +367,28 @@ document.addEventListener("mousedown", (e) => {
 });
 new MutationObserver(grow).observe(document.body, { attributes: true, attributeFilter: ["class"] });
 
-function ring(id, pct, color) {
-  const r = 30, c = 2 * Math.PI * r;
-  $(id).innerHTML = `<svg width="70" height="70"><circle class="track" cx="35" cy="35" r="${r}"/>` +
-    `<circle class="val" cx="35" cy="35" r="${r}" stroke="${color}" stroke-dasharray="${c}" stroke-dashoffset="${c * (1 - pct / 100)}"/></svg><span>${pct}%</span>`;
+function ring(id, pct, color) {  // made once, then only moved, so a change glides instead of jumping
+  const r = 30, c = 2 * Math.PI * r, box = $(id);
+  if (!box.firstChild) {
+    box.innerHTML = `<svg width="70" height="70"><circle class="track" cx="35" cy="35" r="${r}"/>` +
+      `<circle class="val" cx="35" cy="35" r="${r}" stroke-dasharray="${c}" stroke-dashoffset="${c}"/></svg><span></span>`;
+    box.getBoundingClientRect();  // so the first value glides in from empty too
+  }
+  const val = box.querySelector(".val");
+  val.style.stroke = color;
+  val.style.strokeDashoffset = c * (1 - pct / 100);
+  val.style.opacity = pct ? 1 : 0;  // (a round cap would show as a dot at 0%)
+  LL.number(box.querySelector("span"), pct, (n) => n + "%");
+}
+const cpuPast = [];
+function spark(pct) {
+  cpuPast.push(pct);
+  if (cpuPast.length > 41) cpuPast.shift();  // 41 readings, 3 seconds apart
+  if (cpuPast.length < 2) return;
+  const line = "M" + cpuPast.map((p, i) => `${((i + 41 - cpuPast.length) * 2.5).toFixed(1)} ${(33 - p * .32).toFixed(1)}`).join("L");
+  $("#spark .line").setAttribute("d", line);
+  $("#spark .fill").setAttribute("d", `${line}L100 34L${(41 - cpuPast.length) * 2.5} 34Z`);
+  $("#spark").setAttribute("aria-label", `CPU use over the last 2 minutes, now ${pct}%`);
 }
 const level = (p) => (p > 90 ? "var(--red)" : p > 75 ? "var(--orange)" : "var(--accent)");
 
@@ -382,7 +397,9 @@ function glance(s) {
   $("#g-model").textContent = m.name;
   $("#g-model-sub").textContent = m.state === "ready" ? `Ready · ${m.vram} GB on the graphics card${m.size > m.vram ? `, ${(m.size - m.vram).toFixed(1)} GB in memory` : ""}` :
     m.state === "asleep" ? "Asleep · wakes up when you ask (a few seconds)" : "Ollama isn't running";
+  FX.eco = !!s.battery && !s.battery.charging;
   ring("#r-cpu", s.cpu, level(s.cpu));
+  spark(s.cpu);
   ring("#r-ram", s.ram.pct, level(s.ram.pct));
   $("#ram-label").textContent = `Memory · ${s.ram.total} GB`;
   $("#bat-box").classList.toggle("hidden", !s.battery);
@@ -391,18 +408,26 @@ function glance(s) {
     $("#bat-label").textContent = s.battery.charging ? "Charging" : "Battery";
   }
   const d = $("#drives");
-  d.innerHTML = "";
-  for (const v of s.drives) {
-    const row = d.appendChild(el("div", "row"));
-    row.append(el("span", "", v.name), el("span", "", `${LL.gb(v.free)} free of ${LL.gb(v.total)}`));
-    const bar = d.appendChild(el("div", "bar")).appendChild(el("i", v.pct > 90 ? "full" : v.pct > 75 ? "warn" : ""));
-    bar.style.width = v.pct + "%";
+  const names = s.drives.map((v) => v.name).join();
+  if (d.dataset.names !== names) {  // new rows only when a drive comes or goes
+    d.dataset.names = names;
+    d.innerHTML = "";
+    for (const v of s.drives) {
+      d.appendChild(el("div", "row")).append(el("span", "", v.name), el("span"));
+      d.appendChild(el("div", "bar")).append(el("i"));
+    }
   }
+  s.drives.forEach((v, n) => {
+    d.children[n * 2].lastChild.textContent = `${LL.gb(v.free)} free of ${LL.gb(v.total)}`;
+    const bar = d.children[n * 2 + 1].firstChild;
+    bar.className = v.pct > 90 ? "full" : v.pct > 75 ? "warn" : "";
+    bar.style.width = v.pct + "%";
+  });
   const i = s.index;
-  $("#i-files").textContent = LL.count(i.files);
-  $("#i-meaning").textContent = LL.count(i.meaning);
-  $("#i-pics").textContent = LL.count(i.pictures);
-  $("#i-desc").textContent = LL.count(i.described);
+  LL.number($("#i-files"), i.files, LL.count);
+  LL.number($("#i-meaning"), i.meaning, LL.count);
+  LL.number($("#i-pics"), i.pictures, LL.count);
+  LL.number($("#i-desc"), i.described, LL.count);
   $("#i-status").textContent = i.status || `Last full pass ${LL.ago(i.last)} · next ${LL.until(i.next)}`;
   today(s.today);
   const r = $("#rems");
@@ -415,7 +440,7 @@ function glance(s) {
         (x.status === "uncertain" || x.status === "failed" ? ` — ${x.note}` : "")));
     }
   }
-  $("#foot").textContent = `${m.name} · runs on this PC · nothing leaves it`;
+  $("#foot").textContent = `${m.name} · runs on this PC`;
 }
 
 function today(t) {
@@ -446,6 +471,7 @@ function today(t) {
   box.append(...rows, el("div", "sub", `From your list, reminders, workflows, projects and audit.jsonl · ${t.updated.slice(11, 16)}`));
 }
 
+document.querySelectorAll(".glance, .set-wrap").forEach((box) => box.querySelectorAll(".card").forEach((c, i) => c.style.setProperty("--n", Math.min(i, 6))));
 window.addEventListener("pywebviewready", () => { fresh(); LL.poll(glance); });
 </script>
 </body></html>

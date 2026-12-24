@@ -12,13 +12,220 @@ function el(tag, cls, text) {
   return e;
 }
 
+// ---------- the particles: LuckyLook's own shape ----------
+// One set of dots, drawn behind everything on #fx. They drift; gather into a globe in .core (the start screen); swirl in
+// .nucleus while it thinks (amber while it waits for Allow); breathe with your voice at the mic; and scatter when done.
+// Kept cheap, as the graphics card is busy with the model: 30 frames a second (60 for a moment when the shape changes,
+// 20 on battery), and none at all while the window is hidden or another one is in front. Reduced motion: one still frame.
+const FX = {
+  dots: [], links: [], waves: [], at: { x: 0, y: 0, r: 0 }, on: true, awake: true, eco: false, level: 0, spin: 0, flat: 0,
+  until: 0, last: 0, frame: 0, mouse: { x: -999, y: -999 }, shape: "",
+  still: matchMedia("(prefers-reduced-motion: reduce)"),
+
+  start() {
+    this.cv = $("#fx");
+    if (!this.cv) return;
+    this.cx = this.cv.getContext("2d");
+    const n = 170;
+    for (let i = 0; i < n; i++) {
+      const y = 1 - (2 * (i + .5)) / n, r = Math.sqrt(1 - y * y), a = i * 2.39996;  // evenly over a ball (Fibonacci)
+      this.dots.push({ x: Math.random(), y: Math.random(), vx: 0, vy: 0, dx: (Math.random() - .5) * 9, dy: (Math.random() - .5) * 9,
+        ux: Math.cos(a) * r, uy: y, uz: Math.sin(a) * r, f: 0, ease: 3 + Math.random() * 4, size: .7 + Math.random() * 1.1,
+        rank: (i * 61) % n, alt: i % 3 === 0, px: 0, py: 0, z: 0 });
+    }
+    this.dots.forEach((a, i) => {  // the globe's lines: each dot to its two nearest
+      this.dots.map((b, j) => [(a.ux - b.ux) ** 2 + (a.uy - b.uy) ** 2 + (a.uz - b.uz) ** 2, j]).sort((p, q) => p[0] - q[0])
+        .slice(1, 3).forEach(([, j]) => i < j && this.links.push([a, this.dots[j]]));
+    });
+    this.colours();
+    this.size();
+    for (const d of this.dots) { d.x *= this.w; d.y *= this.h; }
+    addEventListener("resize", () => { this.size(); this.wake(); });
+    matchMedia("(prefers-color-scheme: light)").addEventListener("change", () => { this.colours(); this.wake(); });
+    this.still.addEventListener("change", () => this.wake());
+    addEventListener("blur", () => { this.awake = false; });
+    addEventListener("focus", () => this.wake());
+    document.addEventListener("visibilitychange", () => this.wake());
+    addEventListener("pointermove", (e) => { this.mouse = { x: e.clientX, y: e.clientY }; if (!this.awake) this.wake(); });
+    document.documentElement.addEventListener("pointerleave", () => { this.mouse = { x: -999, y: -999 }; });
+    this.wake();
+  },
+  size() {
+    const k = Math.min(devicePixelRatio || 1, 2);
+    [this.w, this.h] = [innerWidth, innerHeight];
+    [this.cv.width, this.cv.height] = [Math.round(this.w * k), Math.round(this.h * k)];
+    this.cx.setTransform(k, 0, 0, k, 0, 0);
+  },
+  colours() {
+    const css = getComputedStyle(document.documentElement), v = (n) => css.getPropertyValue(n).trim();
+    this.mix = v("--p-mix");
+    this.line = v("--p2");
+    this.amber = v("--p-ask");
+    this.sprites = [v("--p1"), v("--p2"), this.amber].map((colour) => {  // a dot with a soft halo, drawn once and stamped
+      const c = document.createElement("canvas"), g = c.getContext("2d");
+      c.width = c.height = 32;
+      g.fillStyle = colour;
+      for (const [r, a] of [[15, .05], [10, .1], [6.5, .22], [4, 1]]) { g.globalAlpha = a; g.beginPath(); g.arc(16, 16, r, 0, 7); g.fill(); }
+      return c;
+    });
+  },
+  // where the dots should gather now: [name, x, y, radius, how many], or null to drift
+  goal() {
+    const box = (s) => { const e = $(s); if (!e || !e.offsetParent) return null; const b = e.getBoundingClientRect(); return b.width ? b : null; };
+    const busy = document.body.classList;
+    let b = box(".core");
+    if (b) return ["globe", b.x + b.width / 2, b.y + b.height / 2, b.height * .46 * (1 + this.level * .25), 135];
+    if (busy.contains("listening") && (b = box("#mic"))) return ["voice", b.x + b.width / 2, b.y + b.height / 2, 24 + this.level * 30, 60];
+    b = box(".nucleus");
+    const log = b && box("#log");
+    if (b && b.bottom > log.top + 8 && b.top < log.bottom - 8) return ["swirl", b.x + b.width / 2, b.y + b.height / 2, 14, 46];
+    return null;
+  },
+  wake(on) {
+    if (on != null) this.on = on;
+    this.awake = true;
+    if (this.on && this.cx && !this.frame) { this.last = 0; this.frame = requestAnimationFrame((t) => this.tick(t)); }
+  },
+  tick(t) {
+    this.frame = 0;
+    const working = document.body.classList.contains("busy") || document.body.classList.contains("listening");
+    if (!this.on || document.hidden || (!this.awake && !working)) return;
+    if (this.still.matches) { this.step(5, t); this.draw(t); return; }
+    this.frame = requestAnimationFrame((n) => this.tick(n));
+    const gap = t - this.last, fps = t < this.until ? 60 : this.eco ? 20 : 30;
+    if (this.last && gap < 1000 / fps - 4) return;
+    this.last = t;
+    this.step(Math.min(gap / 1000, .05), t);
+    this.draw(t);
+  },
+  step(s, t) {
+    const g = this.goal(), shape = g ? g[0] : "", at = this.at;
+    if (shape !== this.shape) {
+      this.until = t + 1600;
+      if (!shape) this.scatter(this.shape === "swirl" ? 150 : 260);
+      this.shape = shape;
+    }
+    if (g) {
+      const k = at.r ? 1 - Math.exp(-s * 7) : 1;  // glides from one place to the next; the first time it starts there
+      at.x += (g[1] - at.x) * k; at.y += (g[2] - at.y) * k; at.r += (g[3] - at.r) * k;
+    }
+    const asking = document.body.classList.contains("asking");
+    this.spin += s * (shape === "swirl" ? (asking ? .7 : 4.2) : shape === "voice" ? 1.5 : .28);
+    this.flat += ((shape === "swirl" ? .62 : 0) - this.flat) * Math.min(s * 4, 1);
+    const cs = Math.cos(this.spin), sn = Math.sin(this.spin), tilt = .38, ct = Math.cos(tilt), st = Math.sin(tilt), slow = Math.exp(-s * 1.7);
+    for (const d of this.dots) {
+      d.vx *= slow; d.vy *= slow;
+      d.x += (d.dx + d.vx) * s; d.y += (d.dy + d.vy) * s;
+      const mx = d.x - this.mouse.x, my = d.y - this.mouse.y, md = Math.hypot(mx, my);
+      if (md < 90 && md > 1) { d.vx += (mx / md) * 60 * s; d.vy += (my / md) * 60 * s; }  // they make way for the mouse
+      if (d.x < -12) d.x += this.w + 24; else if (d.x > this.w + 12) d.x -= this.w + 24;
+      if (d.y < -12) d.y += this.h + 24; else if (d.y > this.h + 12) d.y -= this.h + 24;
+      d.f += ((g && d.rank < g[4] ? 1 : 0) - d.f) * Math.min(s * d.ease, 1);
+      const x = d.ux * cs - d.uz * sn, z0 = d.ux * sn + d.uz * cs, y0 = d.uy * (1 - this.flat);
+      const y = y0 * ct - z0 * st;
+      d.z = y0 * st + z0 * ct;
+      const e = d.f * d.f * (3 - 2 * d.f);
+      d.px = d.x + (at.x + x * at.r - d.x) * e;
+      d.py = d.y + (at.y + y * at.r - d.y) * e;
+    }
+  },
+  // the gathered dots fly out from where they are
+  scatter(force) {
+    for (const d of this.dots) {
+      if (d.f < .3) continue;
+      const a = Math.atan2(d.py - this.at.y, d.px - this.at.x) + (Math.random() - .5), v = force * (.5 + Math.random() * 1.6);
+      Object.assign(d, { x: d.px, y: d.py, vx: Math.cos(a) * v, vy: Math.sin(a) * v, f: 0 });
+    }
+  },
+  wave(e) {  // a ring that spreads from something on screen
+    if (!e || this.still.matches) return;
+    const b = e.getBoundingClientRect();
+    this.waves.push({ x: b.x + b.width / 2, y: b.y + b.height / 2, t: performance.now() });
+    this.until = performance.now() + 900;
+    this.wake();
+  },
+  draw(t) {
+    const c = this.cx, asking = document.body.classList.contains("asking");
+    c.clearRect(0, 0, this.w, this.h);
+    c.globalCompositeOperation = this.mix;
+    c.strokeStyle = asking ? this.amber : this.line;
+    c.lineWidth = .7;
+    if (this.at.r > 45) {  // the globe's lines
+      for (const [a, b] of this.links) {
+        const f = Math.min(a.f, b.f);
+        if (f < .6) continue;
+        c.globalAlpha = (f - .6) * (.9 + (a.z + b.z) * .6);
+        c.beginPath(); c.moveTo(a.px, a.py); c.lineTo(b.px, b.py); c.stroke();
+      }
+    }
+    const near = [];
+    for (const d of this.dots) {
+      const front = .5 + d.z * .5, alpha = .34 * (1 - d.f) + (.25 + .75 * front) * d.f;
+      const k = this.at.r < 45 ? .62 : 1, r = d.size * (1 + d.f * (.45 * front + .1) * k) * 4 * (1 - d.f * (1 - k));
+      c.globalAlpha = Math.max(0, Math.min(alpha, 1));
+      c.drawImage(this.sprites[asking && d.f > .3 ? 2 : d.alt ? 1 : 0], d.px - r, d.py - r, r * 2, r * 2);
+      if (d.f < .3 && Math.hypot(d.px - this.mouse.x, d.py - this.mouse.y) < 130) near.push(d);
+    }
+    for (const d of near) {  // threads between the mouse and the drifting dots around it
+      c.globalAlpha = .4 * (1 - Math.hypot(d.px - this.mouse.x, d.py - this.mouse.y) / 130);
+      c.beginPath(); c.moveTo(this.mouse.x, this.mouse.y); c.lineTo(d.px, d.py); c.stroke();
+    }
+    this.waves = this.waves.filter((w) => t - w.t < 900);
+    for (const w of this.waves) {
+      const k = Math.max(0, (t - w.t) / 900);
+      c.globalAlpha = .5 * (1 - k) ** 2;
+      c.beginPath(); c.arc(w.x, w.y, 18 + 150 * (1 - (1 - k) ** 3), 0, 7); c.stroke();
+    }
+    c.globalAlpha = 1;
+  },
+};
+FX.start();
+
+// the start screen, for the popup and the app: suggestions are sent on click
+LL.hero = function (logo, title, text, suggestions) {
+  const e = el("div", "empty"), img = e.appendChild(el("div", "core")).appendChild(el("img"));
+  img.src = logo;
+  img.alt = "";
+  e.append(el("h1", "", title), el("p", "", text));
+  const s = e.appendChild(el("div", "suggest"));
+  suggestions.forEach((t, i) => {
+    const b = s.appendChild(el("button", "", t));
+    b.style.setProperty("--n", i);
+    b.onclick = () => send(t);
+  });
+  $("#log").append(e);
+  FX.wake();
+};
+
+// a number that counts up to its new value (only when it changed: the panels refresh every few seconds)
+LL.number = function (e, n, show = String) {
+  if (n == null || FX.still.matches) { e.textContent = show(n); return; }
+  if (e.goal === n) return;
+  const from = e.goal ?? 0, t0 = performance.now();
+  e.goal = n;
+  const run = (t) => {
+    if (e.goal !== n) return;  // a newer value took over
+    const k = Math.min(Math.max((t - t0) / 900, 0), 1);
+    e.textContent = show(Math.round(from + (n - from) * (1 - (1 - k) ** 3)));
+    if (k < 1) requestAnimationFrame(run);
+  };
+  run(t0);
+};
+
+document.addEventListener("pointermove", (e) => {  // the light on the card under the mouse
+  const card = e.target.closest?.(".card");
+  if (!card) return;
+  const b = card.getBoundingClientRect();
+  card.style.setProperty("--mx", e.clientX - b.x + "px");
+  card.style.setProperty("--my", e.clientY - b.y + "px");
+});
+
 function nearBottom(log) { return log.scrollHeight - log.scrollTop - log.clientHeight < 120; }
 function follow(log, stick) { if (stick) log.scrollTop = log.scrollHeight; }
 
 LL.addTurn = function (q, html) {
   const log = $("#log");
   $(".empty")?.remove();
-  $(".welcome")?.remove();
   const t = { el: el("section", "turn") };
   t.el.append(el("div", "q", q));
   t.steps = t.el.appendChild(el("div", "steps"));
@@ -35,8 +242,11 @@ LL.addTurn = function (q, html) {
 LL.begin = function (q) {
   const log = $("#log");
   turn = LL.addTurn(q);
+  turn.el.classList.add("new");  // (not for a chat loaded from disk: many at once)
+  FX.wave($("#send") || $("#q"));
   turn.start = performance.now();
   turn.think = turn.el.insertBefore(el("div", "thinking"), turn.a);
+  turn.think.append(el("span", "nucleus"));
   turn.label = turn.think.appendChild(el("span", "shimmer", "Thinking"));
   turn.clock = turn.think.appendChild(el("span", "timer", "0.0 s"));
   clearInterval(timer);
@@ -49,7 +259,9 @@ LL.answer = function (html) {
   if (!turn) return;
   const log = $("#log"), stick = nearBottom(log);
   turn.label.textContent = "Writing";
-  turn.a.innerHTML = html + '<span class="caret"></span>';
+  turn.a.innerHTML = html;
+  const last = turn.a.lastElementChild;  // at the end of the last line, not on one of its own
+  (last?.tagName === "P" ? last : turn.a).append(el("span", "caret"));
   follow(log, stick);
 };
 
@@ -76,12 +288,16 @@ LL.confirm = function (id, html) {
   const card = el("div", "ask");
   card.innerHTML = html;
   const row = card.appendChild(el("div", "buttons"));
+  const left = card.appendChild(el("i", "left"));  // the 5 minutes, running out
+  document.body.classList.add("asking");
   const yes = row.appendChild(el("button", "btn primary", "Allow"));
   const no = row.appendChild(el("button", "btn", "Deny"));
   const decide = (ok, said, expired) => {
     if (!row.isConnected) return;
     if (!said) api().decide(id, ok);
     row.remove();
+    left.remove();
+    document.body.classList.remove("asking");
     card.append(el("div", "verdict", expired ? "Not done: no answer for 5 minutes, so this was cancelled"
       : (ok ? "✓ Allowed" : "Not allowed") + (said ? " (you said so)" : "")));
     turn && (turn.label.textContent = ok ? "Working" : "Thinking");
@@ -97,7 +313,7 @@ LL.confirm = function (id, html) {
 
 LL.done = function (html, meta, raw) {
   clearInterval(timer);
-  document.body.classList.remove("busy");
+  document.body.classList.remove("busy", "asking");
   if (!turn) return;
   const log = $("#log"), stick = nearBottom(log);
   turn.think.remove();
@@ -120,7 +336,7 @@ function copyButton(t, text) {
 LL.fail = function (text) {
   if (turn) { turn.el.remove(); turn = null; }
   clearInterval(timer);
-  document.body.classList.remove("busy");
+  document.body.classList.remove("busy", "asking");
   toast(text);
 };
 
@@ -134,8 +350,9 @@ LL.listening = function (on, label) {
   document.body.classList.toggle("listening", on);
   q.placeholder = on ? label || "Listening… speak now" : q.dataset.placeholder;
   if (!on) LL.level(0);
+  FX.wake();
 };
-LL.level = (x) => document.body.style.setProperty("--level", x);
+LL.level = (x) => { FX.level = x; document.body.style.setProperty("--level", x); };
 LL.speakState = function (on) {
   const b = $("#speak");
   if (!b) return;

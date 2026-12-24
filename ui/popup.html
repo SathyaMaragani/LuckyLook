@@ -3,7 +3,7 @@
 <link rel="stylesheet" href="style.css">
 </head>
 <body class="popup">
-<div id="frost"></div><div id="glow"></div>
+<div id="frost"></div><canvas id="fx"></canvas><div id="glow"></div>
 <div class="shell">
   <header class="search">
     <div class="orb"><img src="LOGO.png" alt=""></div>
@@ -34,13 +34,7 @@
 const q = $("#q"), log = $("#log");
 const SUGGEST = ["What's eating my disk?", "Play some lofi music", "What was I working on yesterday?", "Did my PC crash recently?"];
 
-function welcome() {
-  const w = el("div", "welcome");
-  w.append(el("b", "", "Ask anything about this PC. "), "It runs here, privately: nothing leaves your computer.");
-  const s = w.appendChild(el("div", "suggest"));
-  for (const t of SUGGEST) s.appendChild(el("button", "", t)).onclick = () => send(t);
-  log.append(w);
-}
+const welcome = () => LL.hero($(".orb img").src, "Ask anything about this PC", "The AI runs here, and your files stay here.", SUGGEST);
 LL.onClear = welcome;
 
 const WHERE = "popup";
@@ -61,8 +55,9 @@ document.addEventListener("keydown", (e) => {
 $("#stop").onclick = () => api().stop();
 $("#expand").onclick = () => api().open_app();
 
-LL.shown = () => { q.focus(); LL.poll(strip); };
-LL.hidden = () => LL.unpoll();
+LL.shown = () => { q.focus(); LL.poll(strip); FX.wake(true); };
+LL.hidden = () => { LL.unpoll(); FX.on = false; };
+FX.on = false;  // (made hidden: nothing moves until it's opened)
 
 function strip(s) {
   const m = s.model, led = $("#s-model .led");
@@ -74,6 +69,7 @@ function strip(s) {
   $("#s-index").title = `Last full pass ${LL.ago(i.last)}, next ${LL.until(i.next)}`;
   $("#s-pc span").textContent = `CPU ${s.cpu}% · RAM ${s.ram.pct}%`;
   const b = s.battery;
+  FX.eco = !!b && !b.charging;
   $("#s-bat").classList.toggle("hidden", !b);
   if (b) $("#s-bat span").textContent = `${b.pct}%${b.charging ? " · charging" : ""}`;
   const r = s.reminders[0];
