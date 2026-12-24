@@ -63,6 +63,7 @@ import agent  # noqa: E402
 import automations  # noqa: E402
 import backup  # noqa: E402
 import browser  # noqa: E402
+import connectors  # noqa: E402
 import workspace  # noqa: E402
 import events  # noqa: E402
 import media  # noqa: E402
@@ -75,6 +76,7 @@ import pc_events  # noqa: E402
 import phone  # noqa: E402
 import permissions  # noqa: E402
 import settings  # noqa: E402
+import sources  # noqa: E402
 import tools_actions  # noqa: E402
 import tools_local  # noqa: E402
 import tools_web  # noqa: E402
@@ -89,6 +91,7 @@ CHATS = HERE / "chats"  # the app's conversations, one file each
 VOICES = [("af_heart", "Heart (American)"), ("af_bella", "Bella (American)"), ("af_sarah", "Sarah (American)"),
           ("bf_emma", "Emma (British)"), ("bf_isabella", "Isabella (British)"), ("hf_alpha", "Alpha (Hindi)")]
 PREFS = HERE / "prefs.json"  # what the toggles were left at: speak answers, listen for "Hey Lucky"
+PASTED = HERE / "pasted"  # pictures pasted into a question: kept, as follow-up questions may need them again
 REINDEX_HOURS = 6  # a full pass of all drives this often (and from the tray menu: Reindex now)
 LIVE = False  # True: also watch for changes, so a file you save, rename or delete shows up within LIVE_SECONDS.
 LIVE_SECONDS = 5  # Costs a little CPU all the time, noticeable on battery.
@@ -115,6 +118,11 @@ try:
     from local_settings import *  # noqa: F401,F403  your own settings, never uploaded
 except ImportError:
     pass
+
+DEFAULT_MODEL, DEFAULT_HISTORY = settings.MODEL, settings.HISTORY  # before the Settings page's choices
+SWITCHES = {"think": (settings, "THINK"), "route": (settings, "ROUTE")}  # Settings page: name -> where it lives
+SLIDERS = {"speed": (voice, "SPEED", 0.7, 1.4), "pause": (voice, "SILENCE_SECONDS", 0.5, 2.5)}  # and the range allowed
+LOOKS = {"theme": ("auto", "dark", "light"), "size": ("small", "normal", "large", "larger"), "motion": ("full", "calm", "off")}
 
 u32 = ctypes.windll.user32
 u32.GetWindowLongPtrW.restype = u32.SetWindowLongPtrW.restype = ctypes.c_ssize_t
@@ -163,6 +171,34 @@ KINDS = {**dict.fromkeys(".pdf .doc .docx .rtf .odt .txt .md".split(), "doc"),
          **dict.fromkeys(".py .js .ts .html .css .json .c .cpp .cs .java .go .rs .ps1 .bat .sh .yml .toml".split(), "code"),
          **dict.fromkeys(".zip .7z .rar .tar .gz".split(), "zip"),
          **dict.fromkeys(".exe .msi .lnk".split(), "app")}
+
+
+def file_card(path):
+    """An attached file, for the page."""
+    p = Path(path)
+    folder = p.is_dir()
+    return {"path": str(path), "name": p.name or str(path), "kind": "folder" if folder else KINDS.get(p.suffix.lower(), "file")}
+
+
+def sources_html(items):
+    """The line under an answer: what was opened for it, then what searches only turned up."""
+    out = []
+    for how, label in (("read", "Used"), ("found", "Also found")):
+        chips = []
+        for s in (s for s in items if s["how"] == how):
+            if "path" in s:
+                chips.append(chip(s["path"], False))
+            elif "url" in s:
+                site = re.sub(r"^https?://(www\.)?([^/?#]+).*", r"\2", s["url"])
+                chips.append(f'<a href="#" class="chip" data-url="{esc(s["url"])}" title="{esc(s["url"])}">'
+                             f'<i class="ic ic-globe"></i><span class="name">{esc(site)}</span></a>')
+            else:
+                chips.append(f'<span class="chip plain"><span class="name">{esc(s["name"])}</span></span>')
+        if chips:
+            out.append(f'<div class="src"><span class="src-label">{label}</span>{"".join(chips)}</div>')
+    return "".join(out)
+
+
 INLINE = re.compile(r"`([^`\n]+)`|\*\*(.+?)\*\*|(https?://[^\s<>`)\]]+)")
 
 
@@ -317,8 +353,11 @@ def record(done, not_done=()):
 
 
 def turns(messages):
-    """Earlier messages as the page shows them: [{q, html}]."""
-    return [{"q": q["content"], "html": markdown(RECORD.sub("", a["content"]))} for q, a in zip(messages[::2], messages[1::2])]
+    """Earlier messages as the page shows them: [{q, html}], with files and sources where there were any."""
+    return [{"q": q["content"], "html": markdown(RECORD.sub("", a["content"])),
+             **({"files": [file_card(f) for f in q["files"]]} if q.get("files") else {}),
+             **({"sources": sources_html(a["sources"])} if a.get("sources") else {})}
+            for q, a in zip(messages[::2], messages[1::2])]
 
 
 # ---------- stats for the info strip and the At a glance panel ----------
@@ -500,6 +539,7 @@ class Lucky:
         settings.MEMORY = self.prefs.get("memory", settings.MEMORY)
         settings.MEMORY_MEANING = self.prefs.get("meaning", settings.MEMORY_MEANING)
         voice.BARGE_IN = self.prefs.get("barge", voice.BARGE_IN)
+        apply_prefs(self.prefs)
         today.SUGGEST = self.prefs.get("suggest", True)
         settings.QUIET = self.prefs.get("quiet", settings.QUIET)
         modes.start(self.prefs.get("mode", settings.MODE))
@@ -524,6 +564,7 @@ class Lucky:
             w.events.loaded.wait(20)  # its native window and page exist from here on
         dress(self.popup)
         dress(self.tab, private=False)
+        self.take_drops("popup", self.popup)
         for loop in (self.hotkey_loop, self.pump, self.tab_loop, self.frost_loop):
             threading.Thread(target=loop, daemon=True).start()
         events.publish("startup")
@@ -802,6 +843,7 @@ class Lucky:
         place(self.app_hwnd, *self.app_box)
         self.frost(self.app, self.app_box)  # while it's still hidden, so the glass is right at once
         self.app.show()
+        threading.Thread(target=self.take_drops, args=("app", self.app), daemon=True).start()
         self.screenshot_question(self.app)
         self.focus(self.app)
 
@@ -850,18 +892,44 @@ class Lucky:
         if window:
             window.run_js(code)
 
+    # --- files for a question ---
+
+    def take_drops(self, where, window):
+        """Files dropped on a window: pywebview hands over their full paths only to a handler set from here."""
+        from webview.dom import DOMEventHandler
+
+        def dropped(e):
+            files = [f.get("pywebviewFullPath") for f in e.get("dataTransfer", {}).get("files", [])]
+            if any(files):
+                self.attach(where, [f for f in files if f])
+            else:
+                self.js(where, "LL.toast('Drop files or folders from Explorer. For a picture in a browser, copy it and paste it here.')")
+        try:
+            window.dom.document.events.drop += DOMEventHandler(dropped, prevent_default=True)
+        except Exception as e:  # the attach button and pasting still work
+            print(f"dropping files on the {where}: {e!r}", flush=True)
+
+    def attach(self, where, paths):
+        """Shows files next to the question being written (LL.attach), without the ones LuckyLook mustn't read."""
+        no = [why for why in map(sources.refuse, paths) if why]
+        ok = [file_card(p) for p in paths if not sources.refuse(p)]
+        if ok:
+            self.js(where, f"LL.attach({json.dumps(ok)})")
+        if no:
+            self.js(where, f"LL.toast({json.dumps(no[0] + (f' (and {len(no) - 1} more)' if len(no) > 1 else ''))})")
+
     # --- answering ---
 
-    def ask(self, where, cid, question, spoken=False):
+    def ask(self, where, cid, question, spoken=False, files=()):
         if not self.answering.acquire(blocking=False):
             self.js(where, "LL.fail('LuckyLook is answering in another window. Try again when it’s done.')")
             return
         try:
-            self.answer(where, cid, question, spoken)
+            self.answer(where, cid, question, spoken, files)
         finally:
             self.answering.release()
 
-    def answer(self, where, cid, question, spoken=False):
+    def answer(self, where, cid, question, spoken=False, files=()):
         self.stop.clear()
         self.voice.shut_up()
         self.spoken_turn = speak = spoken and self.prefs["speak"]
@@ -870,6 +938,7 @@ class Lucky:
         else:
             history = json.loads(chat_file(cid).read_text(encoding="utf-8"))["messages"] if chat_file(cid).exists() else []
         text, sent, steps, done, not_done, start = [""], [0.0], [], [], [], time.time()
+        used = sources.Sources()
 
         def on_text(t):
             text[0] += t
@@ -878,11 +947,13 @@ class Lucky:
                 self.js(where, f"LL.answer({json.dumps(markdown(text[0], live=True))})")
 
         def on_tool(name, args):
+            used.tool(name, args)
             label, detail = step_text(name, args)
             steps.append(label)
             self.js(where, f"LL.step({json.dumps(label)}, {json.dumps(detail)})")
 
         def on_result(name, out):
+            used.result(name, out)
             self.js(where, f"LL.stepDone({json.dumps(result_text(name, out))})")
             if name in ACTIONS:
                 status = getattr(out, "status", "ok")
@@ -894,14 +965,16 @@ class Lucky:
 
         note = ""
         try:
-            reply = agent.ask(question, history[-KEEP_HISTORY:], on_text=on_text, on_tool=on_tool, on_result=on_result,
+            reply = agent.ask(sources.with_files(question, files), sources.for_model(history[-KEEP_HISTORY:]), on_text=on_text, on_tool=on_tool, on_result=on_result,
                               on_confirm=lambda t: self.confirm(where, t), stop=self.stop, spoken=speak)
         except agent.Stopped:
             reply, note = text[0].strip() + "\n\n(stopped)", "stopped"
         except Exception as e:
             reply, note = text[0], f"⚠ {e}"
         if reply.strip():
-            history = history + [{"role": "user", "content": question}, {"role": "assistant", "content": reply + record(done, not_done)}]
+            history = history + [{"role": "user", "content": question, **({"files": list(files)} if files else {})},
+                                 {"role": "assistant", "content": reply + record(done, not_done),
+                                  **({"sources": used.list()} if used.list() else {})}]
             if where == "popup":
                 self.history = history[-KEEP_HISTORY:]
                 CHAT.write_text(json.dumps(self.history, ensure_ascii=False), encoding="utf-8")  # back after a restart
@@ -910,7 +983,7 @@ class Lucky:
                 old = json.loads(chat_file(cid).read_text(encoding="utf-8")) if chat_file(cid).exists() else {}
                 chat_file(cid).write_text(json.dumps({"title": old.get("title") or question[:60], "messages": history},
                                                      ensure_ascii=False), encoding="utf-8")
-        meta = {"seconds": round(time.time() - start, 1), "steps": steps, "note": note}
+        meta = {"seconds": round(time.time() - start, 1), "steps": steps, "note": note, "sources": sources_html(used.list())}
         self.js(where, f"LL.done({json.dumps(markdown(reply))}, {json.dumps(meta)}, {json.dumps(reply)})")
         if speak and not note:
             self.voice.say(reply, then=(lambda: self.follow_up(where)) if self.prefs.get("conversation", True) else None)
@@ -1111,7 +1184,7 @@ class Api:
     def __init__(self, lucky):
         self._l = lucky
 
-    def ask(self, where, cid, text, spoken=False):
+    def ask(self, where, cid, text, spoken=False, files=()):
         """Returns the chat's id (a new one for the app's first question)."""
         text = (text or "").strip()
         if where == "popup" and text in ("/new", "/widget", "/quit"):
@@ -1126,8 +1199,24 @@ class Api:
             return cid
         if where == "app" and not cid:
             cid = uuid.uuid4().hex[:12]
-        threading.Thread(target=self._l.ask, args=(where, cid, text, bool(spoken)), daemon=True).start()
+        files = [str(f) for f in files or () if not sources.refuse(str(f))][:sources.MAX_FILES]
+        threading.Thread(target=self._l.ask, args=(where, cid, text, bool(spoken), files), daemon=True).start()
         return cid
+
+    def pick_files(self, where):
+        """The attach button: Windows' own Open dialog."""
+        window = self._l.popup if where == "popup" else self._l.app
+        self._l.attach(where, window.create_file_dialog(webview.FileDialog.OPEN, allow_multiple=True) or ())
+
+    def paste(self, where):
+        """Ctrl+V with files (copied in Explorer) or a picture (a snip) on the clipboard: attaches them."""
+        PASTED.mkdir(exist_ok=True)
+        png = PASTED / f"Pasted {datetime.datetime.now():%Y-%m-%d %H.%M.%S}.png"
+        out = tools_local.powershell(
+            "Add-Type -AssemblyName System.Drawing; $f = Get-Clipboard -Format FileDropList; if ($f) { $f.FullName } else { "
+            f"$i = Get-Clipboard -Format Image; if ($i) {{ $i.Save('{str(png).replace(chr(39), chr(39) * 2)}', "
+            "[Drawing.Imaging.ImageFormat]::Png) } }")
+        self._l.attach(where, [str(png)] if png.exists() else [ln for ln in out.splitlines() if ln.strip()])
 
     def stop(self):
         self._l.stop.set()
@@ -1169,7 +1258,80 @@ class Api:
                 "memory": settings.MEMORY, "meaning": settings.MEMORY_MEANING, "memories": memory.listing(), "legacy": memory.import_preview(),
                 "suggest": today.SUGGEST, "briefing": today.briefing_time(), "quiet": settings.QUIET,
                 "conversation": p.get("conversation", True), "barge": voice.BARGE_IN,
-                "phone": p.get("phone", settings.PHONE)}
+                "phone": p.get("phone", settings.PHONE),
+                **{k: getattr(home, name) for k, (home, name) in SWITCHES.items()},
+                **{k: getattr(home, name) for k, (home, name, _, _) in SLIDERS.items()},
+                **{k: p.get(k, "normal" if k == "size" else options[0]) for k, options in LOOKS.items()},
+                "history": bool(settings.HISTORY), "history_fixed": not DEFAULT_HISTORY, "live": p.get("live", LIVE),
+                "startup": startup_link().exists(), "folder": str(HERE), "models_auto": DEFAULT_MODEL,
+                "private": [{"path": f, "fixed": f in indexer.FIXED_PRIVATE} for f in indexer.PRIVATE],
+                "services": {n: connectors.connected(k) for k, n in (("google", "Google"), ("github", "GitHub"), ("notion", "Notion"), ("todoist", "Todoist"))},
+                "pasted": len(list(PASTED.glob("*.png"))) if PASTED.exists() else 0, "chats": len(list_chats())}
+
+    def models(self):
+        """The chat models Ollama has on this PC (its own request: Ollama may be slow or off)."""
+        try:
+            with urllib.request.urlopen(settings.OLLAMA.replace("/api/chat", "/api/tags"), timeout=5) as r:
+                found = json.load(r)["models"]
+        except (OSError, ValueError):
+            return []
+        return [{"name": m["name"], "gb": round(m["size"] / 1e9, 1)} for m in found if "embed" not in m["name"]]
+
+    def activity(self, n=30):
+        """The last actions in audit.jsonl, newest first."""
+        try:
+            lines = settings.AUDIT.read_text(encoding="utf-8").splitlines()[-n:]
+        except OSError:
+            return []
+        out = []
+        for ln in reversed(lines):
+            try:
+                a = json.loads(ln)
+                asked = a.get("asked") or [{}]
+                out.append({"at": a["time"], "what": asked[0].get("what") or a["tool"].replace("_", " "), "status": a["status"]})
+            except (ValueError, KeyError, AttributeError):  # a line cut short
+                pass
+        return out
+
+    def test_mic(self):
+        try:
+            loud, name = self._l.voice.test()
+        except Exception as e:
+            return {"ok": False, "text": f"The microphone couldn't be opened: {str(e)[:120]}"}
+        if loud < 0.004:
+            return {"ok": False, "text": f"{name} opened but only gives silence. Check that it isn't muted, and that it's the "
+                                         "right one in Windows Settings › System › Sound."}
+        return {"ok": True, "text": f"{name} works" + (", but it's quiet: move closer or turn it up." if loud < 0.05 else ".")}
+
+    def pick_folder(self):
+        """For the backup's folder: the chosen one, or ""."""
+        got = self._l.app.create_file_dialog(webview.FileDialog.FOLDER)
+        return got[0] if got else ""
+
+    def add_private(self):
+        got = self.pick_folder()
+        if got:
+            indexer.set_private(got, True)
+        return self.settings()
+
+    def remove_private(self, path):
+        indexer.set_private(path, False)
+        return self.settings()
+
+    def clear(self, what):
+        """All the app's chats, or the pasted pictures: to the Recycle Bin (the page asks first)."""
+        folder = {"chats": CHATS, "pasted": PASTED}[what]
+        if self._l.answering.locked():
+            raise ValueError("Wait until the current answer is finished.")
+        if folder.exists() and tools_actions.to_recycle_bin(str(folder)):
+            raise ValueError("They couldn't be moved to the Recycle Bin.")
+        return self.settings()
+
+    def free_memory(self):
+        """Takes LuckyLook's models out of the graphics card now."""
+        if self._l.answering.locked():
+            raise ValueError("Wait until the current answer is finished.")
+        return modes.unload()
 
     def set(self, name, value):
         """Changes one setting from the Settings page; returns them all again."""
@@ -1213,6 +1375,25 @@ class Api:
             events.publish("reminder_set")
         elif name == "mode":
             self._l.choose_mode(value)
+        elif name in SWITCHES or name in ("history", "live"):
+            p[name] = bool(value)
+            apply_prefs(p)
+        elif name in SLIDERS:
+            _, _, low, high = SLIDERS[name]
+            p[name] = round(min(max(float(value), low), high), 2)
+            apply_prefs(p)
+        elif name in LOOKS and value in LOOKS[name]:
+            p[name] = value
+            for where in ("popup", "app"):
+                self._l.js(where, f"LL.look({json.dumps({k: p[k] for k in LOOKS if k in p})})")
+        elif name == "model":
+            if value:
+                can_chat(value)
+            p["model"] = value
+            apply_prefs(p)
+        elif name == "startup":
+            start_with_windows(bool(value))
+            return self.settings()
         else:
             raise ValueError(f"no setting {name!r}")
         save_prefs(p)
@@ -1227,7 +1408,9 @@ class Api:
             lk.connect_telegram()
         elif what == "disconnect_telegram":
             tg.disconnect()
-        elif what in ("hotkey", "aboutme", "private", "restart", "reindex"):
+        elif what == "folder":
+            os.startfile(HERE)
+        elif what in ("hotkey", "aboutme", "private", "restart", "reindex", "quit"):
             lk.q.put((what, None))
         else:
             raise ValueError(f"no button {what!r}")
@@ -1376,6 +1559,29 @@ class Api:
         lines = [ln for ln in lines if not ln.startswith("HOTKEY =")] + [f'HOTKEY = "{combo}"']
         settings.write_text("\n".join(lines) + "\n", encoding="utf-8")
         self._l.q.put(("restart", None))
+
+
+def apply_prefs(p):
+    """Puts the Settings page's choices where they're used (only ones made there: local_settings.py decides the rest)."""
+    global LIVE
+    for k, (home, name, *_) in {**SWITCHES, **SLIDERS}.items():
+        if k in p:
+            setattr(home, name, p[k])
+    if "history" in p:
+        settings.HISTORY = DEFAULT_HISTORY if p["history"] else []
+    if "model" in p:
+        settings.MODEL = p["model"] or DEFAULT_MODEL
+    LIVE = p.get("live", LIVE)  # (index_loop looks once, as it starts: a change needs a restart)
+
+
+def can_chat(model):
+    """Raises unless Ollama has this model and it can use tools (LuckyLook can't do anything without them)."""
+    try:
+        can = modes.ollama("/api/show", {"model": model}).get("capabilities")
+    except OSError:
+        raise ValueError(f"Ollama isn't running, or it doesn't have {model}.") from None
+    if can is not None and "tools" not in can:
+        raise ValueError(f"{model} can't use tools, so LuckyLook couldn't look anything up with it.")
 
 
 def save_prefs(prefs):
@@ -1567,6 +1773,27 @@ class Tray:
                 self.q.put((kind, None))
 
 
+def startup_link(folder=None):
+    """The shortcut in the Startup folder that starts LuckyLook with Windows (install.bat makes the same one)."""
+    if folder is None:
+        buf = ctypes.create_unicode_buffer(260)
+        ctypes.windll.shell32.SHGetFolderPathW(None, 7, None, 0, buf)  # CSIDL_STARTUP
+        folder = buf.value
+    return Path(folder) / "LuckyLook.lnk"
+
+
+def start_with_windows(on, folder=None):
+    lnk = startup_link(folder)
+    if on:
+        shortcut(lnk, "")
+    elif lnk.exists():
+        if "lucky.py".encode("utf-16-le") not in lnk.read_bytes():
+            raise ValueError("The LuckyLook shortcut in the Startup folder isn't one LuckyLook made, so it was left alone.")
+        lnk.unlink()
+    if lnk.exists() != on:
+        raise ValueError("Windows didn't let LuckyLook change its Startup folder.")
+
+
 def start_menu_shortcut(folder=None):
     """Puts LuckyLook in the Start menu (opens the app) if it isn't there yet. install.bat does this too; this covers
     updating with git pull or the ZIP without running it again. Returns the shortcut's path."""
@@ -1574,7 +1801,10 @@ def start_menu_shortcut(folder=None):
         buf = ctypes.create_unicode_buffer(260)
         ctypes.windll.shell32.SHGetFolderPathW(None, 2, None, 0, buf)  # CSIDL_PROGRAMS: the user's Start menu
         folder = buf.value
-    lnk = Path(folder) / "LuckyLook.lnk"
+    return shortcut(Path(folder) / "LuckyLook.lnk", " --app")
+
+
+def shortcut(lnk, args):
     if not lnk.exists():
         exe = HERE / ".venv" / "Scripts" / "pythonw.exe"  # LuckyLook's own Python, with no console window
         if not exe.exists():
@@ -1582,7 +1812,7 @@ def start_menu_shortcut(folder=None):
         q = lambda s: "'" + str(s).replace("'", "''") + "'"  # noqa: E731  a PowerShell string
         tools_local.powershell(f"$s = (New-Object -ComObject WScript.Shell).CreateShortcut({q(lnk)}); "
                          f"$s.TargetPath = {q(exe if exe.exists() else sys.executable)}; "
-                         f"$s.Arguments = {q(chr(34) + str(HERE / 'lucky.py') + chr(34) + ' --app')}; "
+                         f"$s.Arguments = {q(chr(34) + str(HERE / 'lucky.py') + chr(34) + args)}; "
                          f"$s.WorkingDirectory = {q(HERE)}; $s.IconLocation = {q(HERE / 'assets' / 'logo.ico')}; "
                          f"$s.Description = 'LuckyLook: a private AI for this PC'; $s.Save()")
     return lnk

@@ -22,6 +22,9 @@ const FX = {
   until: 0, last: 0, frame: 0, mouse: { x: -999, y: -999 }, shape: "",
   still: matchMedia("(prefers-reduced-motion: reduce)"),
 
+  quiet() { return this.still.matches || this.motion === "off"; },
+  motion: "full",  // Settings › Animation: full, calm or off
+
   start() {
     this.cv = $("#fx");
     if (!this.cv) return;
@@ -73,7 +76,9 @@ const FX = {
   goal() {
     const box = (s) => { const e = $(s); if (!e || !e.offsetParent) return null; const b = e.getBoundingClientRect(); return b.width ? b : null; };
     const busy = document.body.classList;
-    let b = box(".core");
+    let b = busy.contains("dropping") && box(".drop-core");
+    if (b) return ["globe", b.x + b.width / 2, b.y + b.height / 2, b.height * .5, 170];
+    b = box(".core");
     if (b) return ["globe", b.x + b.width / 2, b.y + b.height / 2, b.height * .46 * (1 + this.level * .25), 135];
     if (busy.contains("listening") && (b = box("#mic"))) return ["voice", b.x + b.width / 2, b.y + b.height / 2, 24 + this.level * 30, 60];
     b = box(".nucleus");
@@ -90,12 +95,12 @@ const FX = {
     this.frame = 0;
     const working = document.body.classList.contains("busy") || document.body.classList.contains("listening");
     if (!this.on || document.hidden || (!this.awake && !working)) return;
-    if (this.still.matches) { this.step(5, t); this.draw(t); return; }
+    if (this.quiet()) { this.step(5, t); this.draw(t); return; }
     this.frame = requestAnimationFrame((n) => this.tick(n));
-    const gap = t - this.last, fps = t < this.until ? 60 : this.eco ? 20 : 30;
+    const gap = t - this.last, fps = this.eco || this.motion === "calm" ? 20 : t < this.until ? 60 : 30;
     if (this.last && gap < 1000 / fps - 4) return;
     this.last = t;
-    this.step(Math.min(gap / 1000, .05), t);
+    this.step(Math.min(gap / 1000, .05) * (this.motion === "calm" ? .45 : 1), t);
     this.draw(t);
   },
   step(s, t) {
@@ -138,7 +143,7 @@ const FX = {
     }
   },
   wave(e) {  // a ring that spreads from something on screen
-    if (!e || this.still.matches) return;
+    if (!e || this.quiet()) return;
     const b = e.getBoundingClientRect();
     this.waves.push({ x: b.x + b.width / 2, y: b.y + b.height / 2, t: performance.now() });
     this.until = performance.now() + 900;
@@ -199,7 +204,7 @@ LL.hero = function (logo, title, text, suggestions) {
 
 // a number that counts up to its new value (only when it changed: the panels refresh every few seconds)
 LL.number = function (e, n, show = String) {
-  if (n == null || FX.still.matches) { e.textContent = show(n); return; }
+  if (n == null || FX.quiet()) { e.textContent = show(n); return; }
   if (e.goal === n) return;
   const from = e.goal ?? 0, t0 = performance.now();
   e.goal = n;
@@ -223,13 +228,79 @@ document.addEventListener("pointermove", (e) => {  // the light on the card unde
 function nearBottom(log) { return log.scrollHeight - log.scrollTop - log.clientHeight < 120; }
 function follow(log, stick) { if (stick) log.scrollTop = log.scrollHeight; }
 
-LL.addTurn = function (q, html) {
+// ---------- files for the next question: dropped, pasted or picked (Python checks them, then calls LL.attach) ----------
+LL.files = [];
+function tray() {
+  const box = $("#tray");
+  box.innerHTML = "";
+  for (const f of LL.files) {
+    const e = box.appendChild(el("span", "file")), x = el("button", "", "×");
+    e.title = f.path;
+    x.title = "Leave this out";
+    x.setAttribute("aria-label", "Leave out " + f.name);
+    x.onclick = () => { LL.files = LL.files.filter((o) => o !== f); tray(); $("#q").focus(); };
+    e.append(el("i", "ic ic-" + f.kind), el("span", "name", f.name), x);
+  }
+  window.grow?.();  // (the app's Send button)
+}
+LL.attach = function (files) {
+  document.body.classList.remove("dropping");
+  window.showChat?.();
+  for (const f of files) if (!LL.files.some((o) => o.path === f.path)) LL.files.push(f);
+  if (LL.files.length > 8) { LL.files.length = 8; toast("Up to 8 files with one question."); }
+  tray();
+  $("#q").focus();
+};
+LL.takeFiles = () => { const f = LL.files; LL.files = []; tray(); return f; };
+LL.askAbout = (n) => n > 1 ? "What are these files about?" : "What is this file about?";  // files, but no question typed
+let dropTimer = null;
+document.addEventListener("dragover", (e) => {
+  if (![...e.dataTransfer.types].includes("Files")) return;
+  e.preventDefault();
+  if (!document.body.classList.contains("dropping")) { document.body.classList.add("dropping"); FX.wake(); }
+  clearTimeout(dropTimer);
+  dropTimer = setTimeout(() => document.body.classList.remove("dropping"), 250);  // (it stops coming once the mouse leaves)
+});
+document.addEventListener("drop", (e) => { e.preventDefault(); document.body.classList.remove("dropping"); });  // (lucky.take_drops gets the paths)
+window.addEventListener("error", (e) => {  // WebView2 hands over only files on this PC: not a picture dragged out of a web page
+  if (/not a file on the disk/.test(e.message)) toast("That isn't a file on this PC. For a picture in a browser, copy it and paste it here.");
+});
+document.addEventListener("paste", (e) => {
+  const c = e.clipboardData;
+  if (!c.files.length || [...c.types].includes("text/plain")) return;  // (Office copies text and a picture of it: the text)
+  e.preventDefault();
+  api().paste(WHERE).catch((err) => toast(String(err.message || err)));
+});
+window.addEventListener("pywebviewready", () => { $("#attach").onclick = () => api().pick_files(WHERE); });
+
+// Settings › General: theme, text size and animation, for both windows
+LL.look = function (p) {
+  LL.lightRule ??= [...document.styleSheets].flatMap((s) => [...s.cssRules]).find((r) => r instanceof CSSMediaRule && r.conditionText.includes("scheme: light"));
+  LL.lightRule.media.mediaText = p.theme === "light" ? "all" : p.theme === "dark" ? "not all" : "(prefers-color-scheme: light)";
+  document.documentElement.style.setProperty("--zoom", { small: .9, large: 1.12, larger: 1.25 }[p.size] || 1);
+  document.documentElement.style.colorScheme = p.theme === "light" || p.theme === "dark" ? p.theme : "light dark";
+  FX.motion = p.motion || "full";
+  document.body.classList.toggle("still", FX.motion === "off");
+  if (FX.cx) { FX.colours(); FX.wake(); }
+};
+
+LL.addTurn = function (q, html, more = {}) {
   const log = $("#log");
   $(".empty")?.remove();
   const t = { el: el("section", "turn") };
-  t.el.append(el("div", "q", q));
+  const said = t.el.appendChild(el("div", "q", q));
+  if (more.files?.length) {
+    const box = said.appendChild(el("div", "files"));
+    for (const f of more.files) {
+      const c = box.appendChild(el("span", "chip"));
+      c.dataset.path = c.title = f.path;
+      c.append(el("i", "ic ic-" + f.kind), el("span", "name", f.name));
+    }
+  }
   t.steps = t.el.appendChild(el("div", "steps"));
   t.a = t.el.appendChild(el("div", "a"));
+  t.sources = t.el.appendChild(el("div", "sources"));
+  t.sources.innerHTML = more.sources || "";  // (made safe in Python, like the answer)
   t.meta = t.el.appendChild(el("div", "meta"));
   if (html != null) {
     t.a.innerHTML = html;
@@ -239,9 +310,10 @@ LL.addTurn = function (q, html) {
   return t;
 };
 
-LL.begin = function (q) {
+LL.begin = function (q, files = []) {
   const log = $("#log");
-  turn = LL.addTurn(q);
+  turn = LL.addTurn(q, null, { files });
+  turn.asked = [q, files];
   turn.el.classList.add("new");  // (not for a chat loaded from disk: many at once)
   FX.wave($("#send") || $("#q"));
   turn.start = performance.now();
@@ -319,6 +391,7 @@ LL.done = function (html, meta, raw) {
   turn.think.remove();
   turn.steps.querySelectorAll(".run").forEach((s) => (s.className = "step"));  // stopped mid-step: no endless spinner
   turn.a.innerHTML = html;
+  turn.sources.innerHTML = meta.sources || "";
   if (meta.note) turn.a.append(el("p", "hint", meta.note));
   turn.meta.append(el("span", "", meta.seconds + " s"));
   if (meta.steps.length) turn.meta.append(el("span", "", meta.steps.length + (meta.steps.length > 1 ? " steps" : " step")));
@@ -334,7 +407,13 @@ function copyButton(t, text) {
 }
 
 LL.fail = function (text) {
-  if (turn) { turn.el.remove(); turn = null; }
+  if (turn) {  // the question goes back where it was typed
+    if (!$("#q").value) $("#q").value = turn.asked[0];
+    LL.files = turn.asked[1];
+    tray();
+    turn.el.remove();
+    turn = null;
+  }
   clearInterval(timer);
   document.body.classList.remove("busy", "asking");
   toast(text);
@@ -361,7 +440,7 @@ LL.speakState = function (on) {
   b.title = on ? "Spoken questions: answered with voice + text (click for text only)" : "Spoken questions: answered with text only (click for voice + text)";
 };
 window.addEventListener("pywebviewready", () => {
-  api().prefs().then((p) => LL.speakState(p.speak));
+  api().prefs().then((p) => { LL.speakState(p.speak); LL.look(p); });
   const mic = $("#mic"), speak = $("#speak");
   if (mic) mic.onclick = () => api().listen(WHERE);
   if (speak) speak.onclick = () => api().speak_toggle().then(LL.speakState);
@@ -378,7 +457,7 @@ LL.toast = toast;
 
 // clicks inside answers: file chips open (⋯ or right-click shows them in Explorer), links open in Edge, code copies
 document.addEventListener("click", (e) => {
-  const chip = e.target.closest(".chip");
+  const chip = e.target.closest(".chip[data-path]");
   if (chip) return e.target.closest(".reveal") ? api().reveal(chip.dataset.path) : api().open(chip.dataset.path);
   const link = e.target.closest("a[data-url]");
   if (link) { e.preventDefault(); return api().url(link.dataset.url); }
@@ -390,7 +469,7 @@ document.addEventListener("click", (e) => {
   }
 });
 document.addEventListener("contextmenu", (e) => {
-  const chip = e.target.closest(".chip");
+  const chip = e.target.closest(".chip[data-path]");
   e.preventDefault();
   if (chip) api().reveal(chip.dataset.path);
 });

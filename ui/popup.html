@@ -9,11 +9,13 @@
     <div class="orb"><img src="LOGO.png" alt=""></div>
     <input id="q" placeholder="Ask about this PC…" autocomplete="off" spellcheck="false">
     <button class="icon-btn stop" id="stop" title="Stop"><i class="ic ic-stop"></i></button>
+    <button class="icon-btn" id="attach" title="Attach files (or drop or paste them here)"><i class="ic ic-clip"></i></button>
     <button class="icon-btn mic" id="mic" title="Talk (or say “Hey Lucky”)"><i class="ic ic-mic"></i></button>
     <button class="icon-btn speak" id="speak" title="Spoken questions: answered with voice + text"><i class="ic ic-speaker"></i></button>
     <button class="icon-btn" id="expand" title="Open in the LuckyLook app"><i class="ic ic-expand"></i></button>
     <kbd>esc</kbd>
   </header>
+  <div id="tray" class="tray"></div>
   <main id="log" class="log"></main>
   <footer class="strip">
     <span class="pill" id="s-model"><span class="led"></span><span>…</span></span>
@@ -24,6 +26,7 @@
     <span class="pill hidden" id="s-bat"><i class="ic ic-battery"></i><span></span></span>
   </footer>
 </div>
+<div id="dropzone"><div class="drop-core"></div><b>Drop to ask about it</b><span>Files, pictures, recordings or a folder</span></div>
 <div class="sheet hidden" id="hotkey"><div class="box">
   <div class="hint">Press the new shortcut, with Ctrl, Alt or Shift</div>
   <div class="combo" id="combo"></div>
@@ -39,11 +42,13 @@ LL.onClear = welcome;
 
 const WHERE = "popup";
 function send(text, spoken = false) {
-  text = text.trim();
+  text = text.trim() || (LL.files.length ? LL.askAbout(LL.files.length) : "");
   if (!text || document.body.classList.contains("busy")) return;
   q.value = "";
-  if (!text.startsWith("/")) LL.begin(text);
-  api().ask("popup", "", text, spoken);
+  if (text.startsWith("/")) return api().ask("popup", "", text, spoken);
+  const files = LL.takeFiles();
+  LL.begin(text, files);
+  api().ask("popup", "", text, spoken, files.map((f) => f.path));
 }
 
 q.addEventListener("keydown", (e) => {
@@ -94,7 +99,7 @@ $("#hk-cancel").onclick = () => $("#hotkey").classList.add("hidden");
 
 window.addEventListener("pywebviewready", async () => {
   const turns = await api().history();
-  for (const t of turns) LL.addTurn(t.q, t.html);
+  for (const t of turns) LL.addTurn(t.q, t.html, t);
   if (!turns.length) welcome();
   log.scrollTop = log.scrollHeight;
 });

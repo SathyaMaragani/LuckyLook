@@ -51,68 +51,86 @@
       </div>
     </div>
     <div id="settings" class="log settings hidden">
-      <div class="set-wrap">
-        <h2>Settings</h2>
-        <section class="card">
-          <h4><i class="ic ic-db"></i>Backup and sync</h4>
-          <div class="opt"><span><b>Encrypted backup</b><small>Memories, to-dos, automations, decks, clients, skills and settings, locked with your passphrase (not kept anywhere). Save it in a synced folder to restore on another PC. Account sign-ins stay on each PC.</small></span></div>
-          <div class="opt"><input id="bk-folder" class="btn" style="flex:1;text-align:left" placeholder="Folder, e.g. C:\Users\you\OneDrive\LuckyLook"><input id="bk-pass" class="btn" type="password" style="width:170px;text-align:left" placeholder="Passphrase"></div>
-          <div class="opt"><span><small>To restore, put the backup file's full path in the first box.</small></span><span class="row-btns"><button class="btn primary" id="bk-make">Back up</button><button class="btn" id="bk-restore">Restore</button></span></div>
-        </section>
-        <section class="card">
-          <h4><i class="ic ic-mic"></i>Voice</h4>
-          <label class="opt"><span><b>Listen for “Hey Lucky”</b><small>The mic stays open while this is on; Windows shows its mic icon.</small><small class="warn hidden" id="mic-error"></small></span><input type="checkbox" class="switch" data-set="wake"></label>
-          <label class="opt"><span><b>Speak answers</b><small>Spoken questions get a spoken answer too (off: text only).</small></span><input type="checkbox" class="switch" data-set="speak"></label>
-          <label class="opt"><span><b>Keep the conversation going</b><small>After a spoken answer it listens 5 seconds for a follow-up, without “Hey Lucky”.</small></span><input type="checkbox" class="switch" data-set="conversation"></label>
-          <label class="opt"><span><b>Talk over it to interrupt</b><small>Speaking while it talks stops it and it listens. Best with headphones: through speakers its own voice could stop it.</small></span><input type="checkbox" class="switch" data-set="barge"></label>
-          <div class="opt"><span><b>Voice</b><small>All run on this PC.</small></span><span class="row-btns"><select id="voice-pick"></select><button class="btn" data-do="hear">Hear it</button></span></div>
-        </section>
-        <section class="card">
-          <h4><i class="ic ic-panel"></i>Power use</h4>
-          <div class="opt"><span><b>Mode</b><small id="mode-help"></small></span><select id="mode-pick">
-            <option value="auto">Auto</option><option value="balanced">Balanced</option><option value="performance">Performance</option><option value="eco">Eco</option><option value="gaming">Gaming</option>
-          </select></div>
-        </section>
-        <section class="card">
-          <h4><i class="ic ic-chat"></i>Memory</h4>
-          <label class="opt"><span><b>Remember what I ask</b><small>Say “remember…” and LuckyLook keeps it here and brings up what fits each question. Off: nothing new is saved or recalled. Kept on this PC as plain text, readable by your Windows account only.</small></span><input type="checkbox" class="switch" data-set="memory"></label>
-          <label class="opt"><span><b>Also by meaning</b><small>Finds a memory even when the question uses other words (“espresso” for “decaf”), with the local model that already searches your files. In tests it found half the reworded questions word search missed, but brought up an unneeded memory about once per question; adds ~20 ms, ~1 s when that model has to load. Off deletes what it worked out.</small></span><input type="checkbox" class="switch" data-set="meaning"></label>
-          <div class="opt hidden" id="mem-legacy"><span><b>Older memories</b><small id="mem-legacy-text"></small></span><button class="btn" id="mem-import">Import…</button></div>
-          <div id="mem-list"></div>
-          <div class="opt"><span><b>Export</b><small>A copy in Downloads (synced too, if OneDrive backs up Downloads), also how to take them back to v1.8 (paste into memory.md).</small></span><button class="btn" id="mem-export">Export</button></div>
-        </section>
-        <section class="card">
-          <h4><i class="ic ic-bell"></i>Today</h4>
-          <div class="opt"><span><b>Daily briefing</b><small>A notification each day with what's due, from your list, reminders and projects on this PC. Say “daily briefing” any time for the full one.</small></span><select id="briefing-pick">
-            <option value="">Off</option><option>07:00</option><option>08:00</option><option>09:00</option><option>10:00</option><option>12:00</option><option>18:00</option>
-          </select></div>
-          <div class="opt"><span><b>Quiet hours</b><small>LuckyLook's reminders and briefing wait until they end, then show once, saying when they were due. Windows' own settings aren't touched.</small></span><select id="quiet-pick">
-            <option value="">Off</option><option value="21:00-06:00">21:00–06:00</option><option value="22:00-07:00">22:00–07:00</option><option value="23:00-08:00">23:00–08:00</option><option value="00:00-07:00">00:00–07:00</option>
-          </select></div>
-          <label class="opt"><span><b>Suggestions</b><small>Hints in the Today panel and the briefing, like an overdue to-do or a workflow to resume.</small></span><input type="checkbox" class="switch" data-set="suggest"></label>
-        </section>
-        <section class="card">
-          <h4><i class="ic ic-globe"></i>Internet</h4>
-          <label class="opt"><span><b>Answers from the internet</b><small>Weather, web searches, reading web pages, and searching websites. Off: LuckyLook looks nothing up online, so your words stay on this PC (Telegram, if connected, still works, and it can still open a website you name).</small></span><input type="checkbox" class="switch" data-set="online"></label>
-        </section>
-        <section class="card">
-          <h4><i class="ic ic-chat"></i>Telegram</h4>
-          <label class="opt"><span><b>Phone companion</b><small>Ask LuckyLook from your phone through your own Telegram bot (make one with @BotFather, put PHONE_BOT_TOKEN in local_settings.py). It answers only you; actions ask there with Allow and Deny buttons. Anyone using your Telegram could ask too.</small></span><input type="checkbox" class="switch" data-set="phone"></label>
-          <div class="opt"><span><b id="tg-status">…</b><small>Read, search, download and send with your own Telegram account.</small></span><span class="row-btns"><button class="btn primary" id="tg-connect" data-do="telegram">Connect…</button><button class="btn hidden" id="tg-disconnect">Disconnect</button></span></div>
-        </section>
-        <section class="card">
-          <h4><i class="ic ic-panel"></i>LuckyLook</h4>
-          <label class="opt"><span><b>Tab at the top of the screen</b><small>Hover to pull it down, click to open the popup.</small></span><input type="checkbox" class="switch" data-set="tab"></label>
-          <div class="opt"><span><b>Shortcut</b><small id="hotkey-now"></small></span><button class="btn" data-do="hotkey">Change…</button></div>
-          <div class="opt"><span><b>About me</b><small>What LuckyLook should know about you, and the People list for names.</small></span><button class="btn" data-do="aboutme">Edit…</button></div>
-          <div class="opt"><span><b>Private folders and windows</b><small>Places LuckyLook must never look.</small></span><button class="btn" data-do="private">Edit…</button></div>
-          <div class="opt"><span><b>Index</b><small>Find new files now instead of at the next 6-hour pass.</small></span><button class="btn" data-do="reindex">Reindex now</button></div>
-          <div class="opt"><span><b>AI model</b><small id="model-now"></small></span><button class="btn" data-do="restart">Restart LuckyLook</button></div>
-        </section>
+      <div class="set-page">
+        <div class="set-head"><h2>Settings</h2><label class="find"><i class="ic ic-search"></i><input id="set-find" placeholder="Find a setting" spellcheck="false" aria-label="Find a setting"></label></div>
+        <nav class="set-nav" id="set-nav" aria-label="Settings sections"></nav>
+        <div class="set-body">
+          <section class="card" data-tab="General" data-icon="gear">
+            <div class="opt"><span><b>Theme</b><small>Auto follows Windows.</small></span><div class="seg" data-pick="theme"><button value="auto">Auto</button><button value="dark">Dark</button><button value="light">Light</button></div></div>
+            <div class="opt"><span><b>Text size</b></span><div class="seg" data-pick="size"><button value="small">Small</button><button value="normal">Normal</button><button value="large">Large</button><button value="larger">Larger</button></div></div>
+            <div class="opt"><span><b>Animation</b><small>Calm slows the particles down. Off keeps everything still.</small></span><div class="seg" data-pick="motion"><button value="full">Full</button><button value="calm">Calm</button><button value="off">Off</button></div></div>
+            <label class="opt"><span><b>Start with Windows</b><small>Ready in the background when you sign in, so reminders and the shortcut work.</small></span><input type="checkbox" class="switch" data-set="startup"></label>
+            <label class="opt"><span><b>Tab at the top of the screen</b><small>Hover to pull it down, click to open the popup.</small></span><input type="checkbox" class="switch" data-set="tab"></label>
+            <div class="opt"><span><b>Shortcut</b><small id="hotkey-now"></small></span><button class="btn" data-do="hotkey">Change…</button></div>
+            <div class="opt"><span><b>LuckyLook</b><small>Restart applies changes made by hand in its files.</small></span><span class="row-btns"><button class="btn" data-do="folder">Open folder</button><button class="btn" data-do="restart">Restart</button><button class="btn" id="quit">Quit</button></span></div>
+          </section>
+          <section class="card" data-tab="Answers" data-icon="chip">
+            <div class="opt"><span><b>AI model</b><small id="model-now"></small></span><select id="model-pick" aria-label="AI model"></select></div>
+            <label class="opt"><span><b>Think before answering</b><small>More accurate, but slower. Off answers sooner.</small></span><input type="checkbox" class="switch" data-set="think"></label>
+            <label class="opt"><span><b>Instant commands</b><small>“Mute”, “open Downloads” and other plain commands run at once, without the AI.</small></span><input type="checkbox" class="switch" data-set="route"></label>
+            <div class="opt"><span><b>Power use</b><small id="mode-help"></small></span><select id="mode-pick" aria-label="Power use">
+              <option value="auto">Auto</option><option value="balanced">Balanced</option><option value="performance">Performance</option><option value="eco">Eco</option><option value="gaming">Gaming</option>
+            </select></div>
+            <div class="opt"><span><b>Free the graphics card now</b><small>Takes the AI model out of memory. It loads again with your next question.</small></span><button class="btn" id="free">Free memory</button></div>
+            <div class="opt"><span><b>About me</b><small>What LuckyLook should know about you, and the People list for names.</small></span><button class="btn" data-do="aboutme">Edit…</button></div>
+          </section>
+          <section class="card" data-tab="Voice" data-icon="mic">
+            <label class="opt"><span><b>Listen for “Hey Lucky”</b><small>The mic stays open while this is on; Windows shows its mic icon.</small><small class="warn hidden" id="mic-error"></small></span><input type="checkbox" class="switch" data-set="wake"></label>
+            <div class="opt"><span><b>Microphone</b><small id="mic-result">Press Test and speak for 2 seconds. Nothing is kept.</small></span><button class="btn" id="mic-test">Test</button></div>
+            <label class="opt"><span><b>Speak answers</b><small>Spoken questions get a spoken answer too (off: text only).</small></span><input type="checkbox" class="switch" data-set="speak"></label>
+            <div class="opt"><span><b>Voice</b><small>All run on this PC.</small></span><span class="row-btns"><select id="voice-pick" aria-label="Voice"></select><button class="btn" data-do="hear">Hear it</button></span></div>
+            <label class="opt"><span><b>Speaking speed</b></span><span class="slide"><input type="range" data-slide="speed" min="0.7" max="1.4" step="0.05"><output></output></span></label>
+            <label class="opt"><span><b>Pause that ends a question</b><small>Longer gives you time to think mid-sentence.</small></span><span class="slide"><input type="range" data-slide="pause" min="0.5" max="2.5" step="0.1"><output></output></span></label>
+            <label class="opt"><span><b>Keep the conversation going</b><small>After a spoken answer it listens 5 seconds for a follow-up, without “Hey Lucky”.</small></span><input type="checkbox" class="switch" data-set="conversation"></label>
+            <label class="opt"><span><b>Talk over it to interrupt</b><small>Speaking while it talks stops it and it listens. Best with headphones: through speakers its own voice could stop it.</small></span><input type="checkbox" class="switch" data-set="barge"></label>
+          </section>
+          <section class="card" data-tab="Files" data-icon="folder">
+            <div class="opt"><span><b>Index</b><small>Find new files now instead of at the next 6-hour pass.</small></span><button class="btn" data-do="reindex">Reindex now</button></div>
+            <label class="opt"><span><b>Notice changes within seconds</b><small>New and changed files show up almost at once, for a little more battery use. Applies after a restart.</small></span><input type="checkbox" class="switch" data-set="live"></label>
+            <div class="opt"><span><b>Private folders</b><small>LuckyLook never indexes, lists, reads or searches these. It stops at once.</small></span><button class="btn primary" id="private-add">Add folder…</button></div>
+            <div id="private-list"></div>
+            <div class="opt"><span><b>Private windows</b><small>Window titles blacked out whenever it looks at your screen, in local_settings.py.</small></span><button class="btn" data-do="private">Edit…</button></div>
+            <div class="opt"><span><b>Pasted pictures</b><small id="pasted-now"></small></span><button class="btn" id="pasted-clear">Clear…</button></div>
+          </section>
+          <section class="card" data-tab="Memory" data-icon="chat">
+            <label class="opt"><span><b>Remember what I ask</b><small>Say “remember…” and LuckyLook keeps it here and brings up what fits each question. Off: nothing new is saved or recalled. Kept on this PC as plain text, readable by your Windows account only.</small></span><input type="checkbox" class="switch" data-set="memory"></label>
+            <label class="opt"><span><b>Also by meaning</b><small>Finds a memory even when the question uses other words (“espresso” for “decaf”). It sometimes brings up one you didn't need. Off deletes what it worked out.</small></span><input type="checkbox" class="switch" data-set="meaning"></label>
+            <div class="opt hidden" id="mem-legacy"><span><b>Older memories</b><small id="mem-legacy-text"></small></span><button class="btn" id="mem-import">Import…</button></div>
+            <div id="mem-list"></div>
+            <div class="opt"><span><b>Export</b><small>A copy in Downloads (synced too, if OneDrive backs up Downloads), also how to take them back to v1.8 (paste into memory.md).</small></span><button class="btn" id="mem-export">Export</button></div>
+          </section>
+          <section class="card" data-tab="Reminders" data-icon="bell">
+            <div class="opt"><span><b>Daily briefing</b><small>A notification with what's due, from your list, reminders and projects on this PC. Say “daily briefing” any time for the full one.</small></span><span class="row-btns"><input type="time" id="briefing-pick" aria-label="Briefing time"><input type="checkbox" class="switch" id="briefing-on" aria-label="Daily briefing"></span></div>
+            <div class="opt"><span><b>Quiet hours</b><small>Reminders and the briefing wait until they end, then show once. Windows' own settings aren't touched.</small></span><span class="row-btns"><input type="time" id="quiet-from" aria-label="Quiet from"><span class="hint">to</span><input type="time" id="quiet-to" aria-label="Quiet until"><input type="checkbox" class="switch" id="quiet-on" aria-label="Quiet hours"></span></div>
+            <label class="opt"><span><b>Suggestions</b><small>Hints in the Today panel and the briefing, like an overdue to-do or a workflow to resume.</small></span><input type="checkbox" class="switch" data-set="suggest"></label>
+          </section>
+          <section class="card" data-tab="Accounts" data-icon="globe">
+            <div class="opt"><span><b>Telegram</b><small id="tg-status">…</small></span><span class="row-btns"><button class="btn primary" id="tg-connect" data-do="telegram">Connect…</button><button class="btn hidden" id="tg-disconnect">Disconnect</button></span></div>
+            <label class="opt"><span><b>Phone companion</b><small>Ask from your phone through your own Telegram bot (make one with @BotFather, put PHONE_BOT_TOKEN in local_settings.py). It answers only you, and actions ask there first. Anyone using your Telegram could ask too.</small></span><input type="checkbox" class="switch" data-set="phone"></label>
+            <div id="services"></div>
+            <div class="opt"><span><b>Add or remove a key</b><small>Keys for these services live in local_settings.py on this PC. The README has the steps for each.</small></span><button class="btn" data-do="private">Edit…</button></div>
+          </section>
+          <section class="card" data-tab="Privacy" data-icon="lock">
+            <label class="opt"><span><b>Answers from the internet</b><small>Weather, web searches, reading web pages and connected accounts. Off: LuckyLook looks nothing up online (Telegram still works, and it can still open a website you name).</small></span><input type="checkbox" class="switch" data-set="online"></label>
+            <label class="opt"><span><b>Browsing history</b><small id="history-help">Lets it answer “what was that site I visited yesterday?” from Edge and Chrome. Only read when you ask.</small></span><input type="checkbox" class="switch" data-set="history"></label>
+            <div class="opt"><span><b>Saved chats</b><small id="chats-now"></small></span><button class="btn" id="chats-clear">Delete all…</button></div>
+            <div class="opt"><span><b>What LuckyLook did</b><small>Every action, with your answer. Never message text or file contents.</small></span></div>
+            <div id="activity"></div>
+          </section>
+          <section class="card" data-tab="Backup" data-icon="db">
+            <div class="opt"><span><b>Encrypted backup</b><small>Memories, to-dos, automations, decks, clients, skills and settings, locked with your passphrase (not kept anywhere). Save it in a synced folder to restore on another PC. Account sign-ins stay on each PC.</small></span></div>
+            <div class="opt"><input id="bk-folder" class="field" placeholder="Folder, e.g. C:\Users\you\OneDrive\LuckyLook" aria-label="Backup folder"><button class="btn" id="bk-pick">Choose…</button></div>
+            <div class="opt"><input id="bk-pass" class="field" type="password" placeholder="Passphrase" aria-label="Passphrase"><button class="btn primary" id="bk-make">Back up</button></div>
+            <div class="opt"><span><small>To restore, put the backup file's full path in the first box.</small></span><button class="btn" id="bk-restore">Restore</button></div>
+          </section>
+          <div class="hint hidden" id="set-none">No setting matches that.</div>
+        </div>
       </div>
     </div>
     <div class="composer-wrap">
       <div class="composer">
+        <div id="tray" class="tray"></div>
+        <button class="icon-btn" id="attach" title="Attach files (or drop or paste them here)"><i class="ic ic-clip"></i></button>
         <textarea id="q" rows="1" placeholder="Ask anything about this PC…" spellcheck="false"></textarea>
         <button class="icon-btn speak" id="speak" title="Spoken questions: answered with voice + text"><i class="ic ic-speaker"></i></button>
         <button class="icon-btn mic" id="mic" title="Talk (or say “Hey Lucky”)"><i class="ic ic-mic"></i></button>
@@ -160,6 +178,7 @@
     </section>
   </aside>
 </div>
+<div id="dropzone"><div class="drop-core"></div><b>Drop to ask about it</b><span>Files, pictures, recordings or a folder</span></div>
 <script src="chat.js"></script>
 <script>
 const q = $("#q"), log = $("#log");
@@ -195,7 +214,7 @@ async function openChat(c) {
   chat = c.id;
   $("#title").textContent = c.title;
   log.innerHTML = "";
-  for (const t of await api().load(c.id)) LL.addTurn(t.q, t.html);
+  for (const t of await api().load(c.id)) LL.addTurn(t.q, t.html, t);
   log.scrollTop = log.scrollHeight;
   chats();
 }
@@ -214,19 +233,21 @@ function fresh() {
 
 const WHERE = "app";
 async function send(text, spoken = false) {
-  text = text.trim();
+  text = text.trim() || (LL.files.length ? LL.askAbout(LL.files.length) : "");
   if (!text || document.body.classList.contains("busy")) return;
+  showChat();
+  const files = LL.takeFiles();
   q.value = "";
   grow();
   if (!chat) $("#title").textContent = text.slice(0, 60);
-  LL.begin(text);
+  LL.begin(text, files);
   const first = !chat;
-  chat = await api().ask("app", chat, text, spoken);
+  chat = await api().ask("app", chat, text, spoken, files.map((f) => f.path));
   if (first) chats();
 }
 LL.afterDone = chats;
 
-function grow() { q.style.height = "auto"; q.style.height = Math.min(q.scrollHeight, 160) + "px"; $("#send").disabled = !q.value.trim() && !document.body.classList.contains("busy"); }
+function grow() { q.style.height = "auto"; q.style.height = Math.min(q.scrollHeight, 160) + "px"; $("#send").disabled = !q.value.trim() && !LL.files.length && !document.body.classList.contains("busy"); }
 q.addEventListener("input", grow);
 q.addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); send(q.value); } });
 $("#send").onclick = () => document.body.classList.contains("busy") ? api().stop() : send(q.value);
@@ -236,8 +257,12 @@ $("#close").onclick = () => api().close();
 $("#panel").onclick = () => document.body.classList.toggle("no-panel");
 $("#reindex").onclick = () => { api().reindex(); LL.toast("Reindexing all drives in the background"); };
 // ---------- Settings ----------
+function showChat() {  // (from Settings or Workspace, when a file or a spoken question arrives)
+  if (log.classList.contains("hidden")) { showWork(false); showSettings(false); }
+}
 function showWork(on) {
   if (on) showSettings(false);
+  document.body.classList.toggle("wide", on);
   $("#work").classList.toggle("hidden", !on);
   log.classList.toggle("hidden", on);
   $(".composer-wrap").classList.toggle("hidden", on);
@@ -290,11 +315,12 @@ $("#bk-make").onclick = () => api().backup($("#bk-folder").value, $("#bk-pass").
 $("#bk-restore").onclick = () => api().restore($("#bk-folder").value, $("#bk-pass").value).then((r) => { LL.toast(r.error || r.ok); $("#bk-pass").value = ""; });
 function showSettings(on) {
   if (on) $("#work").classList.add("hidden");
+  document.body.classList.toggle("wide", on);
   $("#settings").classList.toggle("hidden", !on);
   log.classList.toggle("hidden", on);
   $(".composer-wrap").classList.toggle("hidden", on);
   $("#title").textContent = on ? "Settings" : (chat ? $(".chatrow.on .t")?.textContent || "Chat" : "New chat");
-  if (on) api().settings().then(fill);
+  if (on) { api().settings().then(fill); models(); activity(); }
 }
 const MODE_HELP = {
   auto: "Gaming while a full-screen game runs, Eco on battery or battery saver, Balanced otherwise.",
@@ -308,14 +334,44 @@ function fill(s) {
   const pick = $("#voice-pick");
   pick.innerHTML = "";
   for (const [id, label] of s.voices) pick.append(Object.assign(el("option", "", label), { value: id, selected: id === s.voice }));
-  $("#tg-status").textContent = s.telegram ? "Connected" + (s.telegram_name ? " as " + s.telegram_name : "") : "Not connected";
+  $("#tg-status").textContent = (s.telegram ? "Connected" + (s.telegram_name ? " as " + s.telegram_name : "") : "Not connected") + ". Read, search, download and send with your own account.";
   $("#tg-connect").classList.toggle("hidden", s.telegram);
   $("#tg-disconnect").classList.toggle("hidden", !s.telegram);
   $("#hotkey-now").textContent = "Opens the popup from anywhere: " + s.hotkey;
-  $("#model-now").textContent = s.model + " · after changing settings by hand, restart";
+  modelNow = s;
+  $("#model-now").textContent = `Now ${s.model}. Bigger models answer better but need more graphics memory.`;
+  for (const seg of document.querySelectorAll("[data-pick]")) for (const b of seg.children) b.setAttribute("aria-pressed", b.value === s[seg.dataset.pick]);
+  for (const r of document.querySelectorAll("[data-slide]")) if (r !== document.activeElement) { r.value = s[r.dataset.slide]; slideText(r); }
+  put("#briefing-pick", s.briefing || "08:00");
+  $("#briefing-on").checked = !!s.briefing;
+  $("#briefing-pick").disabled = !s.briefing;
+  const [from, to] = (s.quiet || "22:00-07:00").split("-");
+  put("#quiet-from", from);
+  put("#quiet-to", to);
+  $("#quiet-on").checked = !!s.quiet;
+  $("#quiet-from").disabled = $("#quiet-to").disabled = !s.quiet;
+  const history = $("[data-set=history]");
+  history.disabled = s.history_fixed;
+  if (s.history_fixed) $("#history-help").textContent = "Turned off with HISTORY = [] in local_settings.py.";
+  $("#pasted-now").textContent = s.pasted ? `${s.pasted} kept, so you can ask about them again.` : "None kept.";
+  $("#pasted-clear").disabled = !s.pasted;
+  $("#chats-now").textContent = s.chats === 1 ? "1 chat in the list on the left." : `${s.chats} chats in the list on the left.`;
+  $("#chats-clear").disabled = !s.chats;
+  $("#private-list").replaceChildren(...s.private.map((p) => {
+    const row = el("div", "opt");
+    row.append(el("span", "", p.path));
+    if (p.fixed) row.append(el("span", "state", "in local_settings.py"));
+    else row.appendChild(el("button", "btn", "Remove")).onclick = () => {
+      if (confirm(`Let LuckyLook read this folder again?\n\n${p.path}`)) save(api().remove_private(p.path));
+    };
+    return row;
+  }));
+  $("#services").replaceChildren(...Object.entries(s.services).map(([name, on]) => {
+    const row = el("div", "opt");
+    row.append(el("span", "", name), el("span", "state" + (on ? " good" : ""), on ? "✓ Key saved" : "Not set up"));
+    return row;
+  }));
   $("#mode-pick").value = s.mode;
-  $("#briefing-pick").value = s.briefing || "";
-  $("#quiet-pick").value = s.quiet || "";
   $("#mode-help").textContent = (MODE_HELP[s.mode] || "") + (s.mode === "auto" ? " Now: " + s.mode_now[0].toUpperCase() + s.mode_now.slice(1) + "." : "");
   const list = $("#mem-list");
   list.innerHTML = "";
@@ -345,11 +401,94 @@ function fill(s) {
   $("#mic-error").classList.toggle("hidden", !s.mic_error);
 }
 $("#open-settings").onclick = () => showSettings(true);
-document.querySelectorAll("[data-set]").forEach((box) => (box.onchange = () => api().set(box.dataset.set, box.checked).then(fill)));
-$("#voice-pick").onchange = (e) => api().set("voice", e.target.value).then(fill);
-$("#mode-pick").onchange = (e) => api().set("mode", e.target.value).then(fill);
-$("#briefing-pick").onchange = (e) => api().set("briefing", e.target.value).then(fill);
-$("#quiet-pick").onchange = (e) => api().set("quiet", e.target.value).then(fill);
+// every change is saved at once; one that's refused says why, and the page shows what's really set
+const save = (p) => p.then(fill).catch((e) => { LL.toast(String(e.message || e)); api().settings().then(fill); });
+const change = (name, value) => save(api().set(name, value));
+const put = (id, value) => { if ($(id) !== document.activeElement) $(id).value = value; };  // (not over what's being typed)
+const slideText = (r) => (r.nextElementSibling.textContent = r.dataset.slide === "speed" ? (+r.value).toFixed(2) + "×" : (+r.value).toFixed(1) + " s");
+let modelNow = null;
+document.querySelectorAll("[data-set]").forEach((box) => (box.onchange = () => change(box.dataset.set, box.checked)));
+document.querySelectorAll("[data-pick] button").forEach((b) => (b.onclick = () => change(b.parentElement.dataset.pick, b.value)));
+document.querySelectorAll("[data-slide]").forEach((r) => { r.oninput = () => slideText(r); r.onchange = () => { r.blur(); change(r.dataset.slide, +r.value); }; });
+async function models() {
+  const list = await api().models(), pick = $("#model-pick"), s = modelNow || await api().settings();
+  pick.replaceChildren(Object.assign(el("option", "", `Automatic (${s.models_auto})`), { value: "" }),
+    ...list.filter((m) => m.name !== s.models_auto).map((m) => Object.assign(el("option", "", `${m.name} · ${m.gb} GB`), { value: m.name })));
+  pick.value = s.model === s.models_auto ? "" : s.model;
+  if (!list.length) pick.replaceChildren(el("option", "", "Ollama isn't running"));
+  pick.disabled = !list.length;
+}
+$("#model-pick").onchange = (e) => change("model", e.target.value).then(models);
+async function activity() {
+  const list = await api().activity();
+  $("#activity").replaceChildren(...list.map((a) => {
+    const row = el("div", "opt"), what = row.appendChild(el("span"));
+    what.append(el("time", "", a.at.slice(5, 16).replace("T", " ")), a.what);
+    row.append(el("span", "state" + (["ok", "allowed"].includes(a.status) ? " good" : ["denied", "not done"].includes(a.status) ? "" : " bad"), a.status));
+    return row;
+  }));
+  if (!list.length) $("#activity").append(el("div", "opt", "Nothing yet."));
+}
+// the sections: one at a time, or every match while something is typed in Find
+const tabs = [...document.querySelectorAll("#settings [data-tab]")];
+function showTab(name) {
+  $("#set-find").value = "";
+  $("#set-none").classList.add("hidden");
+  for (const t of tabs) {
+    t.classList.toggle("hidden", t.dataset.tab !== name);
+    t.querySelector("h4").classList.add("hidden");
+    t.querySelectorAll(".miss").forEach((o) => o.classList.remove("miss"));
+  }
+  for (const b of $("#set-nav").children) { const on = b.dataset.go === name; b.classList.toggle("on", on); b.setAttribute("aria-current", on); }
+  $("#settings").scrollTop = 0;
+}
+for (const t of tabs) {
+  t.prepend(el("h4", "hidden", t.dataset.tab));
+  const b = $("#set-nav").appendChild(el("button"));
+  b.dataset.go = t.dataset.tab;
+  b.append(el("i", "ic ic-" + t.dataset.icon), t.dataset.tab);
+  b.onclick = () => showTab(t.dataset.tab);
+}
+showTab("General");
+$("#set-find").oninput = (e) => {
+  const words = e.target.value.toLowerCase().split(/\s+/).filter(Boolean);
+  if (!words.length) return showTab("General");
+  let any = false;
+  for (const t of tabs) {
+    const whole = words.every((w) => t.dataset.tab.toLowerCase().includes(w));
+    let hit = false;
+    for (const o of t.querySelectorAll(":scope > div, :scope > label")) {  // rows, and lists of rows
+      const ok = whole || words.every((w) => o.textContent.toLowerCase().includes(w));
+      o.classList.toggle("miss", !ok);
+      hit ||= ok;
+    }
+    t.classList.toggle("hidden", !hit);
+    t.querySelector("h4").classList.toggle("hidden", !hit);
+    any ||= hit;
+  }
+  $("#set-none").classList.toggle("hidden", any);
+  for (const b of $("#set-nav").children) b.classList.remove("on");
+};
+const saveBriefing = () => change("briefing", $("#briefing-on").checked ? $("#briefing-pick").value || "08:00" : "");
+const saveQuiet = () => change("quiet", $("#quiet-on").checked ? `${$("#quiet-from").value || "22:00"}-${$("#quiet-to").value || "07:00"}` : "");
+$("#briefing-on").onchange = $("#briefing-pick").onchange = saveBriefing;
+$("#quiet-on").onchange = $("#quiet-from").onchange = $("#quiet-to").onchange = saveQuiet;
+$("#mic-test").onclick = async (e) => {
+  e.target.disabled = true;
+  $("#mic-result").textContent = "Speak now…";
+  const r = await api().test_mic();
+  $("#mic-result").textContent = r.text;
+  $("#mic-result").className = r.ok ? "" : "warn";
+  e.target.disabled = false;
+};
+$("#free").onclick = () => api().free_memory().then((mb) => LL.toast(mb ? `Freed ${(mb / 1024).toFixed(1)} GB of graphics memory` : "Nothing was loaded")).catch((e) => LL.toast(String(e.message || e)));
+$("#private-add").onclick = () => save(api().add_private());
+$("#pasted-clear").onclick = () => { if (confirm("Move all pasted pictures to the Recycle Bin? Old chats that used them can't open them any more.")) save(api().clear("pasted")); };
+$("#chats-clear").onclick = () => { if (confirm("Move all saved chats to the Recycle Bin?")) save(api().clear("chats")).then(() => { chat = ""; log.innerHTML = ""; empty(); chats(); }); };
+$("#bk-pick").onclick = () => api().pick_folder().then((p) => { if (p) $("#bk-folder").value = p; });
+$("#quit").onclick = () => { if (confirm("Quit LuckyLook? Reminders and the shortcut stop until you start it again.")) api().do("quit"); };
+$("#voice-pick").onchange = (e) => change("voice", e.target.value);
+$("#mode-pick").onchange = (e) => change("mode", e.target.value);
 document.querySelectorAll("[data-do]").forEach((b) => (b.onclick = () => {
   api().do(b.dataset.do);
   if (b.dataset.do === "telegram") LL.toast("A window opened: follow its steps, then come back here.");

@@ -17,6 +17,9 @@ For longer conversations there's the **LuckyLook app**: your chats on the left, 
 - **What you were doing:** recently opened files, and websites you visited (Edge and Chrome history).
 - **What's on your screen:** "what does this error mean?" It looks at your screen. Also images and photos ("what does this receipt say?").
 - **What you copied:** text, files, or a Win+Shift+S snip.
+- **Files you hand it:** drop files or folders on the popup or the app, paste them (Ctrl+V, also a snip), or click 📎, then ask about them. Up to 8 at a time. Private folders and files of keys or passwords are refused. Pasted pictures are kept in `pasted/` for follow-up questions, until you clear them in ⚙ Settings › Files.
+- **Where an answer came from:** under it, *Used* lists the files, pages and accounts LuckyLook opened, and *Also found* what a search only turned up. Click one to open it.
+- **⚙ Settings** has sections (General, Answers, Voice, Files, Memory, Reminders, Accounts, Privacy, Backup) and a search box: theme, text size, animation, AI model, private folders, a microphone test, speaking speed, what LuckyLook did lately, and more. Each change is saved at once.
 - **The internet, answered in the chat:** "what's the temperature in London?", "will it rain tomorrow?", "who won the last cricket world cup?". It gets the weather from wttr.in, searches DuckDuckGo (or Bing, when DuckDuckGo turns it away) and reads the pages itself, then answers, without opening a browser. Without a city it guesses one from your connection; put `City: …` in About me so it uses yours.
 - **Does things, if you allow it:** "open my resume", "start Blender", "close Chrome", "play Shape of You" (plays the top YouTube result in Edge), "make a Taxes 2026 folder", "write a Python script in it that adds up my invoices", "run it", "change the port in config.py to 8080", "move the invoices into it", "delete the old installer". Every action shows **Allow / Deny** first, with the exact command or change, and deleting only ever goes to the Recycle Bin. A card left unanswered for 5 minutes counts as Deny, and every action is noted in `audit.jsonl` (what, where, your answer, how it went; never message text or file contents).
 - **Plain commands, instantly:** "mute", "volume 40", "brightness 70", "next song", "open Downloads", "start Calculator", "set a timer for 10 minutes", "remind me to call Mom in 20 minutes", "how much disk space", "find files named invoice" are done at once without asking the model (milliseconds instead of 10–20 seconds). Anything longer or less clear goes to the model as usual, and actions still ask your **Allow**. `ROUTE = False` in `local_settings.py` sends everything to the model.
@@ -231,6 +234,7 @@ Put overrides in `local_settings.py`: `HOTKEY`, `MODEL`, `ROOTS` (which drives t
 ## Files
 
 - `lucky.py`: the popup, the app window, the top tab, the hotkey and tray, and keeping the index fresh. Errors go to `lucky.log`.
+- `sources.py`: files attached to a question, and what an answer came from.
 - `voice.py`: the microphone, "Hey Lucky", speech to text and text to speech.
 - `ui/`: how the windows look (`style.css`), the conversation (`chat.js`), and the popup, app and tab pages. Plain files, nothing loaded from the internet.
 - `agent.py`: the conversation with the model. Also usable from a terminal: `.venv\Scripts\python agent.py "where is my resume?"`

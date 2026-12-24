@@ -165,6 +165,13 @@ class Voice:
                                              callback=lambda data, frames, t, status: self.blocks.put(data[:, 0].copy()))
                 self.stream.start()
 
+    def test(self, seconds=2):
+        """How loud the microphone gets in the next seconds (0 to 1), and its name: for the Settings page. Nothing is
+        kept. (Its own short recording: Windows lets several listen at once.)"""
+        import sounddevice as sd
+        sound = sd.rec(int(RATE * seconds), samplerate=RATE, channels=1, dtype="int16", blocking=True)
+        return int(np.abs(sound.astype(np.int32)).max()) / 32768, sd.query_devices(kind="input")["name"]
+
     def close_if_idle(self):
         with self.lock:
             if self.stream and (not self.wake_on or self.held) and self.recording is None:

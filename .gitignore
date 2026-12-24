@@ -34,3 +34,6 @@ google_token.json
 *.before-restore
 *.backup-tmp
 skill_key*.pem
+private.json
+private.tmp
+pasted/

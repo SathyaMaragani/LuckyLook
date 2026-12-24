@@ -52,6 +52,10 @@ try:
 except ImportError:
     pass
 PRIVATE = [os.path.normcase(os.path.realpath(os.path.expandvars(p))) for p in PRIVATE]
+FIXED_PRIVATE = tuple(PRIVATE)  # from local_settings.py: Settings shows these but can't take them away
+PRIVATE_FILE = Path(__file__).with_name("private.json")  # the ones added on the Settings page
+if PRIVATE_FILE.exists():  # (a damaged file stops LuckyLook here, rather than opening folders meant to be private)
+    PRIVATE += [p for p in json.loads(PRIVATE_FILE.read_text(encoding="utf-8")) if p not in PRIVATE]
 
 TEXT_EXT = set(""".txt .md .markdown .rst .csv .tsv .json .yaml .yml .toml .ini .cfg .conf .xml .html .htm .css
  .scss .js .jsx .ts .tsx .mjs .cjs .py .ipynb .java .kt .c .h .cpp .hpp .cs .go .rs .rb .php .swift .sh .ps1 .bat
@@ -141,6 +145,38 @@ def private(path):
     except (OSError, ValueError):
         return True  # can't tell, so no
     return any(p == f or p.startswith(f + os.sep) for f in PRIVATE)
+
+
+def set_private(path, on):
+    """Settings: makes a folder private from now on (and drops what the index knew of it), or lifts that again."""
+    p = os.path.normcase(os.path.realpath(path))
+    if p in FIXED_PRIVATE:
+        raise ValueError("That folder is set in local_settings.py: change it there.")
+    if on and (not os.path.isdir(p) or p.endswith(os.sep)):
+        raise ValueError("Choose a folder (not a whole drive).")
+    if on == (p in PRIVATE):
+        return
+    keep = [f for f in PRIVATE if f not in FIXED_PRIVATE and f != p] + ([p] if on else [])
+    new = PRIVATE_FILE.with_suffix(".tmp")
+    new.write_text(json.dumps(keep, ensure_ascii=False), encoding="utf-8")
+    os.replace(new, PRIVATE_FILE)
+    PRIVATE[:] = [*FIXED_PRIVATE, *keep]  # (in place: every module sees it)
+    if on:
+        forget(p)
+
+
+def forget(folder):
+    """Takes a folder and everything under it out of the index."""
+    with exclusive():
+        con = connect()
+        where = "lower(path) = ? or substr(lower(path), 1, ?) = ?"
+        args = (folder.lower(), len(folder) + 1, folder.lower() + "\\")
+        for table, col in (("content", "rowid"), ("vectors", "id")):
+            con.execute(f"delete from {table} where {col} in (select id from files where {where})", args)
+        con.execute(f"delete from files where {where}", args)
+        con.execute(f"delete from folders where {where}", args)
+        con.commit()
+        con.close()
 
 
 def readable(name, size):

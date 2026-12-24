@@ -3072,6 +3072,113 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as t17:
     [th.join() for th in ths]
     assert not errs_m, errs_m
 
+# ---- files with a question, what an answer came from, and the Settings page's newer controls ----
+import sources  # noqa: E402
+with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as t18:
+    t18 = os.path.realpath(t18)
+    doc, key, hidden = Path(t18, "notes.txt"), Path(t18, "my.pem"), Path(t18, "hidden")
+    doc.write_text("hi", encoding="utf-8"), key.write_text("x"), hidden.mkdir()
+    Path(hidden, "in.txt").write_text("secret", encoding="utf-8")
+    real_private, real_pfile, real_db = list(indexer.PRIVATE), indexer.PRIVATE_FILE, indexer.DB
+    indexer.PRIVATE_FILE, indexer.DB = Path(t18, "private.json"), Path(t18, "index.db")
+    indexer.PRIVATE[:] = indexer.FIXED_PRIVATE  # (without the folders earlier checks made private)
+    with closing(indexer.connect()) as con:  # what the index knew of a folder goes when it's made private, and only that
+        for i, p in enumerate((str(hidden / "in.txt"), str(doc), t18 + "\\hidden2\\x.txt"), 1):
+            con.execute("insert into files(id, path, name, ext, size, mtime, seen) values (?, ?, ?, '.txt', 1, 1, 1)", (i, p, "x"))
+        con.commit()
+    indexer.set_private(str(hidden), True)
+    with closing(indexer.connect()) as con:
+        assert sorted(r[0] for r in con.execute("select path from files")) == sorted([str(doc), t18 + "\\hidden2\\x.txt"])
+    assert json.loads(indexer.PRIVATE_FILE.read_text(encoding="utf-8")) == [os.path.normcase(str(hidden))]
+    assert execution.run_tool("read_file", {"path": str(hidden / "in.txt")}).status == "refused"
+    for bad in ("C:\\", str(doc)):
+        with contextlib.suppress(ValueError):
+            indexer.set_private(bad, True); raise AssertionError(bad)
+    # attaching: private, secret and missing files are left out, with why
+    assert sources.refuse(str(doc)) == "" and "private" in sources.refuse(str(hidden / "in.txt"))
+    assert "passwords" in sources.refuse(str(key)) and "find" in sources.refuse(str(Path(t18, "no.txt"))) and sources.refuse("notes.txt")
+    told = []
+    fake = types.SimpleNamespace(js=lambda where, code: told.append(code))
+    lucky.Lucky.attach(fake, "app", [str(doc), str(key)])
+    assert told[0].startswith("LL.attach(") and "notes.txt" in told[0] and "my.pem" not in told[0] and "LL.toast(" in told[1]
+    indexer.set_private(str(hidden), False)
+    assert indexer.PRIVATE == list(indexer.FIXED_PRIVATE) and not indexer.private(str(hidden / "in.txt"))
+    indexer.PRIVATE_FILE, indexer.DB = real_pfile, real_db
+    indexer.PRIVATE[:] = real_private
+
+    # only what was really opened is a source: not failed reads, and a plan's steps count too
+    s, ok = sources.Sources(), lambda text, status="ok": execution.result(text, status)
+    s.tool("make_plan", {"goal": "x"})
+    s.tool("read_file", {"path": str(doc)}), s.result("read_file", ok("hi"))
+    s.tool("read_file", {"path": t18}), s.result("read_file", ok("not a file"))
+    s.tool("look_at_image", {"path": str(key)}), s.result("look_at_image", ok("can only look at png and jpg images"))
+    s.tool("read_file", {"path": str(key)}), s.result("read_file", ok("private", "refused"))
+    s.result("make_plan", ok("done"))
+    s.tool("search_content", {"query": "x"}), s.result("search_content", ok(f"{doc} (modified 1 May)\n  a\n{key} (modified 1 May)\n  b"))
+    s.tool("web_search", {"query": "x"}), s.result("web_search", ok("Title\nhttps://a.test/x\nwords"))
+    s.tool("read_webpage", {"url": "javascript:alert(1)"}), s.result("read_webpage", ok("text"))
+    s.tool("gmail", {}), s.result("gmail", ok("- mail"))
+    assert s.list() == [{"how": "read", "path": str(doc)}, {"how": "read", "name": "Gmail"},
+                        {"how": "found", "path": str(key)}, {"how": "found", "url": "https://a.test/x"}], s.list()
+    shown = lucky.sources_html([*s.list(), {"how": "found", "url": 'https://b.test/"><img src=x>'}])
+    assert "Also found" in shown and ">a.test<" in shown and "<img" not in shown
+
+    # a whole answer: the model gets the paths, the saved chat keeps the files and sources, and they show after a reload
+    real_ask, real_chats, lucky.CHATS = agent.ask, lucky.CHATS, Path(t18, "chats")
+    asked, told[:] = [], []
+
+    def answer_from(question, history=(), on_tool=None, on_result=None, **k):
+        asked.append((question, history))
+        on_tool("read_file", {"path": str(doc)}), on_result("read_file", ok("hi"))
+        return "It says hi."
+    agent.ask = answer_from
+    me = types.SimpleNamespace(stop=threading.Event(), voice=types.SimpleNamespace(shut_up=lambda: None), prefs={"speak": False},
+                               js=lambda where, code: told.append(code), confirm=None)
+    for q in ("what's this?", "and again?"):
+        lucky.Lucky.answer(me, "app", "0123456789ab", q, files=[str(doc)] if "this" in q else ())
+    agent.ask = real_ask
+    assert asked[0][0].startswith("what's this?" + agent.ATTACHED) and f"`{doc}`" in asked[0][0] and asked[1][0] == "and again?"
+    assert [set(m) for m in asked[1][1]] == [{"role", "content"}] * 2 and str(doc) in asked[1][1][0]["content"]
+    first, second = lucky.Api(me).load("0123456789ab")
+    assert first["q"] == "what's this?" and first["files"][0]["name"] == "notes.txt" and "notes.txt" in first["sources"]
+    assert "files" not in second and lucky.list_chats()[0]["title"] == "what's this?"
+    lucky.CHATS = real_chats
+
+    # the newer settings: kept, put where they're used, limited to what makes sense; bad values change nothing
+    keep = (settings.THINK, settings.ROUTE, settings.HISTORY, settings.MODEL, voice.SPEED, voice.SILENCE_SECONDS, lucky.LIVE, lucky.PREFS,
+            tg.connected, modes.ollama)
+    lucky.PREFS, tg.connected, told[:] = Path(t18, "prefs.json"), lambda: False, []
+    me = types.SimpleNamespace(prefs={"speak": True, "wake": False}, widget_on=True, mic_error="", js=lambda w, code: told.append((w, code)))
+    page_api = lucky.Api(me)
+    s = page_api.settings()
+    assert s["theme"] == "auto" and s["size"] == "normal" and s["motion"] == "full" and s["think"] == settings.THINK
+    assert page_api.set("think", False)["think"] is False and settings.THINK is False
+    assert page_api.set("speed", 9)["speed"] == voice.SPEED == 1.4 and page_api.set("pause", 1.2)["pause"] == voice.SILENCE_SECONDS == 1.2
+    assert page_api.set("history", False)["history"] is False and settings.HISTORY == []
+    assert page_api.set("history", True)["history"] == bool(lucky.DEFAULT_HISTORY)
+    assert page_api.set("theme", "light")["theme"] == "light" and [w for w, _ in told] == ["popup", "app"]
+    modes.ollama = lambda path, body, timeout=30: {"capabilities": ["completion"] + (["tools"] if body["model"] == "good" else [])}
+    assert page_api.set("model", "good")["model"] == settings.MODEL == "good" and page_api.set("model", "")["model"] == lucky.DEFAULT_MODEL
+    for bad in (("theme", "pink"), ("model", "no-tools"), ("speed", "fast")):
+        with contextlib.suppress(ValueError):
+            page_api.set(*bad); raise AssertionError(f"{bad} was accepted")
+    assert settings.MODEL == lucky.DEFAULT_MODEL and json.loads(lucky.PREFS.read_text())["theme"] == "light"
+    real_audit, settings.AUDIT = settings.AUDIT, Path(t18, "audit.jsonl")
+    assert page_api.activity() == []
+    settings.AUDIT.write_text('{"time": "2026-12-24T10:00:00", "tool": "open_item", "status": "allowed", "asked": [{"what": "open x", "allowed": true}]}\n{"cut', encoding="utf-8")
+    assert page_api.activity() == [{"at": "2026-12-24T10:00:00", "what": "open x", "status": "allowed"}]
+    settings.AUDIT = real_audit
+    # start with Windows: LuckyLook's own shortcut comes and goes; someone else's of that name is left alone
+    lucky.start_with_windows(True, t18)
+    assert Path(t18, "LuckyLook.lnk").exists()
+    lucky.start_with_windows(False, t18)
+    assert not Path(t18, "LuckyLook.lnk").exists()
+    Path(t18, "LuckyLook.lnk").write_bytes(b"something else")
+    with contextlib.suppress(ValueError):
+        lucky.start_with_windows(False, t18); raise AssertionError("took away a shortcut that isn't LuckyLook's")
+    (settings.THINK, settings.ROUTE, settings.HISTORY, settings.MODEL, voice.SPEED, voice.SILENCE_SECONDS, lucky.LIVE, lucky.PREFS,
+     tg.connected, modes.ollama) = keep
+
 for name, before in OURS.items():  # (see OURS at the top)
     assert set(vars(sys.modules[name])) <= before, (name, set(vars(sys.modules[name])) - before)
 print("ok")
