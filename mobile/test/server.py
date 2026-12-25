@@ -54,6 +54,8 @@ for line in sys.stdin:
     elif what == "drop":
         drops[0] = 2
         print("ok", flush=True)
+    elif what == "money":
+        print(link.money.spending().split("\n")[1] if link.money.there() else "nothing", flush=True)
     elif what == "phones":
         print(repr([(p["name"], p.get("health", {}).get("level")) for p in link.phones().values()]), flush=True)
     elif what == "remove":

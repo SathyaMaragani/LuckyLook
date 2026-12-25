@@ -32,6 +32,7 @@ RISK = {**dict.fromkeys(["search_content", "search_meaning", "find_files", "find
         "study": "local", "business": "local",  # their own records; a document is made by write_file inside (Allow)
         "search_everywhere": "read",  # (Gmail, Drive and Notion only when connected and ONLINE is on: checked inside)
         "home": "local",  # (lists without asking; switching anything asks Allow inside; locks never)
+        "spending": "read",  # (only what the phone app was allowed to send)
         "transcribe": "read", "similar_images": "read",  # (v2.5: on this PC, the local models)
         "dictate": "act", "meeting": "local",  # the microphone: never offered to the model (registry), only routed
         "workspace": "local", "skill": "local",  # starting a workspace, running or importing a skill ask Allow inside

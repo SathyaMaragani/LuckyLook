@@ -16,6 +16,7 @@ import dev
 import drafts
 import mcp_client
 import media
+import money
 import connectors
 import tools_local
 import study
@@ -39,11 +40,11 @@ FUNCS = {f.__name__: f for f in [tools_local.search_content, tools_local.search_
                                   automations.automation, dev.project, browser.browser,
                                   memory.knowledge, dev.code, study.study, business.business,
                                   workspace.workspace, workspace.search_everywhere, skills.skill,
-                                  media.transcribe, media.similar_images, media.dictate, media.meeting, connectors.home]}
+                                  media.transcribe, media.similar_images, media.dictate, media.meeting, connectors.home, money.spending]}
 OPTIONAL = {"read_window": lambda: settings.COMPUTER, "use_window": lambda: settings.COMPUTER,  # off: not shown to the model
             **{t: (lambda: connectors.connected("google")) for t in ("gmail", "calendar", "drive_files")},
             "email_reply_draft": lambda: connectors.connected("google"),
-            "mcp_call": lambda: bool(settings.MCP_SERVERS),
+            "mcp_call": lambda: bool(settings.MCP_SERVERS), "spending": lambda: money.there(),
             "home": lambda: connectors.connected("home_assistant") and bool(settings.HOME_ASSISTANT_URL),
             "dictate": lambda: False, "meeting": lambda: False,  # the microphone: only from the user's own words (router)
             **{t: (lambda: settings.GOOGLE_WRITE and connectors.connected("google")) for t in ("send_draft", "add_event")},

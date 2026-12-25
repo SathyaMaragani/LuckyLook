@@ -298,7 +298,7 @@ def find_paths(text):
             yield m[2].rstrip(".,;:)]"), m.start(2)
 
 
-STEPS = {  # what each tool is doing, in plain words, and which argument to show with it
+STEPS = {"spending": ("Adding up your spending", "period"),   # what each tool is doing, in plain words, and which argument to show with it
     "search_content": ("Searching inside your files", "query"), "search_meaning": ("Searching by meaning", "query"),
     "find_files": ("Looking for files", "name"), "find_folders": ("Looking for folders", "name"),
     "read_file": ("Reading", "path"), "list_dir": ("Looking in", "path"), "system_info": ("Checking", "kind"),

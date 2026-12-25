@@ -1,7 +1,7 @@
 name: luckylook
 description: "LuckyLook on the phone: chat with your own PC, and see how the phone is doing."
 publish_to: 'none'
-version: 0.2.1+5
+version: 0.3.0+6
 
 environment:
   sdk: ^3.13.4

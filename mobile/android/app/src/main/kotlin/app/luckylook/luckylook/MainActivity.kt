@@ -2,6 +2,7 @@ package app.luckylook.luckylook
 
 import android.Manifest
 import android.app.ActivityManager
+import android.app.KeyguardManager
 import android.app.PendingIntent
 import android.app.usage.StorageStatsManager
 import android.content.BroadcastReceiver
@@ -10,12 +11,16 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageInstaller
 import android.content.pm.PackageManager
+import android.hardware.biometrics.BiometricManager
+import android.hardware.biometrics.BiometricPrompt
 import android.net.Uri
 import android.os.BatteryManager
 import android.os.Build
+import android.os.CancellationSignal
 import android.os.SystemClock
 import android.os.storage.StorageManager
 import android.provider.Settings
+import android.provider.Telephony
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
@@ -35,6 +40,7 @@ class MainActivity : FlutterActivity() {
     private var channel: MethodChannel? = null
     private var smsAnswer: MethodChannel.Result? = null
     private var scanAnswer: MethodChannel.Result? = null
+    private var unlockAnswer: MethodChannel.Result? = null
 
     override fun configureFlutterEngine(engine: FlutterEngine) {
         super.configureFlutterEngine(engine)
@@ -47,6 +53,23 @@ class MainActivity : FlutterActivity() {
                     "scan" -> scan(result)
                     "load" -> result.success(load())
                     "save" -> { save(call.arguments as String?); result.success(null) }
+                    "loadMoney" -> result.success(if (moneyFile.exists()) String(open(moneyFile.readBytes())) else null)
+                    "saveMoney" -> {
+                        val part = File(filesDir, "money.new")
+                        part.writeBytes(seal((call.arguments as String).toByteArray()))
+                        if (!part.renameTo(moneyFile)) throw java.io.IOException("The transactions couldn't be saved.")
+                        result.success(null)
+                    }
+                    "messages" -> {
+                        val after = call.argument<Number>("after")!!.toLong()
+                        val days = call.argument<Number>("days")!!.toLong()
+                        Thread {
+                            try { val got = messages(after, days); runOnUiThread { result.success(got) } }
+                            catch (e: Exception) { runOnUiThread { result.error("messages", e.message, null) } }
+                        }.start()
+                    }
+                    "message" -> result.success(message((call.arguments as Number).toLong()))
+                    "unlock" -> unlock(result)
                     "sms" -> result.success(sms())
                     "askSms" -> if (sms() == "granted" || smsAnswer != null) result.success(sms()) else {
                         smsAnswer = result
@@ -164,6 +187,7 @@ class MainActivity : FlutterActivity() {
 
     @Deprecated("Deprecated in Java")
     override fun onActivityResult(code: Int, resultCode: Int, data: Intent?) {
+        if (code == UNLOCK) { unlockAnswer?.success(resultCode == RESULT_OK); unlockAnswer = null; return }
         if (code != IntentIntegrator.REQUEST_CODE) { super.onActivityResult(code, resultCode, data); return }
         val answer = scanAnswer ?: return
         scanAnswer = null
@@ -187,14 +211,68 @@ class MainActivity : FlutterActivity() {
 
     private fun save(text: String?) {
         if (text == null) { prefs.edit().clear().apply(); return }
-        val c = Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.ENCRYPT_MODE, secret()) }
-        prefs.edit().putString("pc", Base64.encodeToString(c.iv + c.doFinal(text.toByteArray()), Base64.NO_WRAP)).apply()
+        prefs.edit().putString("pc", Base64.encodeToString(seal(text.toByteArray()), Base64.NO_WRAP)).apply()
     }
 
     private fun load(): String? {
-        val kept = Base64.decode(prefs.getString("pc", null) ?: return null, Base64.NO_WRAP)
+        return String(open(Base64.decode(prefs.getString("pc", null) ?: return null, Base64.NO_WRAP)))
+    }
+
+    private fun seal(plain: ByteArray): ByteArray {
+        val c = Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.ENCRYPT_MODE, secret()) }
+        return c.iv + c.doFinal(plain)
+    }
+
+    private fun open(kept: ByteArray): ByteArray {
         val c = Cipher.getInstance("AES/GCM/NoPadding").apply { init(Cipher.DECRYPT_MODE, secret(), GCMParameterSpec(128, kept, 0, 12)) }
-        return String(c.doFinal(kept, 12, kept.size - 12))
+        return c.doFinal(kept, 12, kept.size - 12)
+    }
+
+    // ---- money: bank messages, and the lock in front of what was found in them ----
+
+    private val moneyFile get() = File(filesDir, "money")
+
+    /** Messages that could be about money. A person's messages come from a number: those are left out right here, and
+     *  so is everything that doesn't speak of an amount. */
+    private fun messages(after: Long, days: Long): List<Map<String, Any>> {
+        val got = mutableListOf<Map<String, Any>>()
+        val since = System.currentTimeMillis() - days * 86_400_000
+        val money = Regex("(?i)\\b(rs|inr)|debited|credited|₹")
+        contentResolver.query(Telephony.Sms.Inbox.CONTENT_URI, arrayOf("_id", "address", "date", "body"), "_id > ? AND date > ?", arrayOf("$after", "$since"), "_id")?.use { c ->
+            while (c.moveToNext()) {
+                val from = c.getString(1) ?: continue
+                val text = c.getString(3) ?: continue
+                if (from.none { it.isLetter() } || from.contains('@') || from.endsWith("-P", true) || !money.containsMatchIn(text)) continue
+                got += mapOf("id" to c.getLong(0), "at" to c.getLong(2), "text" to text.take(1000))
+            }
+        }
+        return got
+    }
+
+    /** One message again, to show the owner where a payment came from. */
+    private fun message(id: Long): String? =
+        contentResolver.query(Telephony.Sms.Inbox.CONTENT_URI, arrayOf("address", "body"), "_id = ?", arrayOf("$id"), null)?.use { if (it.moveToFirst()) "${it.getString(0)}\n\n${it.getString(1)}" else null }
+
+    /** Fingerprint, face or the phone's own lock. A phone without any lock has nothing to ask for. */
+    private fun unlock(result: MethodChannel.Result) {
+        val guard = getSystemService(KeyguardManager::class.java)
+        if (Build.VERSION.SDK_INT >= 33) setRecentsScreenshotEnabled(false)  // (no amounts in the list of open apps)
+        if (!guard.isDeviceSecure) { result.success(true); return }
+        if (Build.VERSION.SDK_INT < 30) {
+            if (unlockAnswer != null) { result.success(false); return }
+            @Suppress("DEPRECATION")
+            startActivityForResult(guard.createConfirmDeviceCredentialIntent("LuckyLook", "Unlock your transactions"), UNLOCK)
+            unlockAnswer = result
+            return
+        }
+        var said = false
+        fun say(ok: Boolean) { if (!said) { said = true; result.success(ok) } }
+        BiometricPrompt.Builder(this).setTitle("Your transactions")
+            .setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_WEAK or BiometricManager.Authenticators.DEVICE_CREDENTIAL).build()
+            .authenticate(CancellationSignal(), mainExecutor, object : BiometricPrompt.AuthenticationCallback() {
+                override fun onAuthenticationSucceeded(r: BiometricPrompt.AuthenticationResult) = say(true)
+                override fun onAuthenticationError(code: Int, text: CharSequence) = say(false)
+            })
     }
 
     // ---- message access ----
@@ -208,6 +286,7 @@ class MainActivity : FlutterActivity() {
 
     private companion object {
         const val SMS = 7
+        const val UNLOCK = 8
         var here: MainActivity? = null
     }
 }

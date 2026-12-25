@@ -22,6 +22,7 @@ import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+import money
 import settings
 
 PORT = 8770
@@ -90,6 +91,7 @@ def remove(pid):
     with _lock:
         settings.save_file(phones_file(), {k: v for k, v in phones().items() if k != pid})
         jobs = [j for j in _state["jobs"].values() if j.phone == pid]
+    money.forget(pid)
     for j in jobs:
         j.end()
 
@@ -255,6 +257,12 @@ def call(path, body, key):
         if not re.fullmatch(r"[0-9a-f]{12}", str(body.get("chat"))):
             raise Refused(400, "No such chat.")
         return {"turns": CHAT(body["chat"])}
+    if path == "/money":
+        rows = body.get("rows")
+        if not isinstance(rows, list) or not all(isinstance(r, dict) and {"id", "at", "n", "out", "who"} <= set(r) for r in rows):
+            raise ValueError
+        money.take(phone, body.get("first") is True, body.get("on") is True, rows)
+        return {"ok": True}
     if path == "/health":
         health = {k: kind(body[k]) if kind is not str else str(body[k])[:60] for k, kind in HEALTH.items() if body.get(k) is not None}
         with _lock:

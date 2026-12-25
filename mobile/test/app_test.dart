@@ -7,6 +7,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:luckylook/link.dart';
 import 'package:luckylook/look.dart';
 import 'package:luckylook/main.dart';
+import 'package:luckylook/money.dart';
 import 'package:luckylook/text.dart';
 
 late Process server;
@@ -56,7 +57,15 @@ void main() {
     HttpOverrides.global = ToServer();
     String? saved;
     var sms = 'denied';
-    var may = false;
+    var may = false, unlocks = 0;
+    String? kept;
+    final now = DateTime.now(), at = DateTime(now.year, now.month, now.day).millisecondsSinceEpoch + 60000;
+    final inbox = <Map<String, Object>>[
+      {'id': 1, 'at': at, 'text': 'Sent Rs.250.00\nFrom HDFC Bank A/C *1234\nTo SWIGGY\nOn 12/12/25\nRef 512345678901'},
+      {'id': 2, 'at': at, 'text': 'Spent Rs.1,200 On HDFC Bank Card 5678 At QWERTY On 2025-12-12:10:20:30.Not You?'},
+      {'id': 3, 'at': at, 'text': '123456 is your OTP for txn of Rs.9,999.00 at AMAZON on HDFC Bank card 5678.'},
+      {'id': 4, 'at': at, 'text': 'Transaction alert for INR 40.00 on your account XX1234. -XYZ Bank'},
+    ];
     final installs = <Object?>[], folder = Directory.systemTemp.createTempSync().path;
     binding.defaultBinaryMessenger.setMockMethodCallHandler(phone, (c) async => switch (c.method) {
           'load' => saved,
@@ -70,6 +79,11 @@ void main() {
           'sms' => sms,
           'askSms' => sms,
           'health' => {'level': 64, 'charging': true, 'temp': 43.5, 'volt': 4100, 'cycles': 210, 'condition': 'Good', 'free': 5000000000, 'total': 128000000000, 'ramFree': 3000000000, 'ramTotal': 8000000000, 'up': 90000000, 'model': 'Test phone', 'android': '15', 'patch': '2026-12-01'},
+          'loadMoney' => kept,
+          'saveMoney' => kept = c.arguments,
+          'unlock' => () { unlocks++; return true; }(),
+          'messages' => [for (final m in inbox) if (m['id'] as int > c.arguments['after']) m],
+          'message' => 'VM-HDFCBK\n\n${inbox.firstWhere((m) => m['id'] == c.arguments)['text']}',
           _ => null,
         });
     // real time passes for the server, then the screen is drawn again
@@ -129,6 +143,39 @@ void main() {
     await until(find.text('Allowed'));
     await t.pageBack();
     await t.pump(const Duration(seconds: 1));
+
+    // money: nothing is read before the owner starts it; then only payments, each with its category
+    expect(kept, isNull);
+    await t.tap(find.text('Money'));
+    await until(find.text('Find my transactions'));
+    await t.ensureVisible(find.text('Find my transactions'));
+    await t.pump(const Duration(milliseconds: 300));
+    await t.tap(find.text('Find my transactions'));
+    await until(find.text('₹1,450'));
+    expect(kept, isNot(contains('9999')), reason: 'a code was kept');
+    expect(find.text('1 message couldn’t be read'), findsOneWidget);
+    expect(await t.runAsync(() => tell('money')), 'nothing', reason: 'the PC got something without being allowed');
+    await t.dragUntilVisible(find.text('Qwerty'), find.byType(ListView).last, const Offset(0, -150));
+    await t.pump(const Duration(milliseconds: 300));
+    await t.tap(find.text('Qwerty'));
+    await until(find.text('Education'));
+    await t.pump(const Duration(seconds: 1));
+    await t.tap(find.text('Education'));
+    await t.pump(const Duration(milliseconds: 300));
+    expect(ledger.byCategory(DateTime(now.year, now.month)), [('Education', 120000), ('Food', 25000)]);
+    await t.ensureVisible(find.text('Don’t count this'));
+    await t.tap(find.text('Don’t count this'));
+    await t.pump(const Duration(milliseconds: 300));
+    expect(ledger.spent(DateTime(now.year, now.month)), 25000);
+    await t.tapAt(const Offset(200, 20));
+    await t.pump(const Duration(seconds: 1));
+    ledger.setTellPc(true);
+    await t.runAsync(() => ledger.share(Pc.load(saved)!));
+    expect(await t.runAsync(() => tell('money')), '- spent: ₹250 in 1 payments');
+    ledger.setTellPc(false);
+    await t.runAsync(() => ledger.share(Pc.load(saved)!));
+    expect(await t.runAsync(() => tell('money')), 'nothing');
+    expect(unlocks, 0);
 
     await t.tap(find.text('My PC'));
     await until(find.text('Connected'));

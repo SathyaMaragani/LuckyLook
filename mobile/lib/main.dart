@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 
 import 'link.dart';
 import 'look.dart';
+import 'money_page.dart';
 import 'text.dart';
 
 /// The Android side (MainActivity.kt): battery and storage, the QR scanner, the saved key and the message permission.
@@ -263,6 +264,11 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
     }
   }
 
+  Future<void> messages() async {
+    await Navigator.push(context, MaterialPageRoute(builder: (_) => const MessagesPage()));
+    await refresh();
+  }
+
   void go(int i) {
     FocusScope.of(context).unfocus();
     setState(() => at = i);
@@ -287,11 +293,9 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
           Expanded(child: Stack(children: [
           Positioned.fill(child: IndexedStack(index: at, children: [
             ChatPage(pc: widget.pc, on: pcStatus != null, front: at == 0, onLeave: widget.onLeave, onBusy: (b) => setState(() => chatting = b)),
-            RefreshIndicator(onRefresh: refresh, color: s.accent, backgroundColor: s.menu, child: PhonePage(health: health, sms: sms, onSms: () async {
-              await Navigator.push(context, MaterialPageRoute(builder: (_) => const MessagesPage()));
-              refresh();
-            })),
-            RefreshIndicator(onRefresh: refresh, color: s.accent, backgroundColor: s.menu, child: PcPage(pc: widget.pc, status: pcStatus, error: pcError, front: at == 2, onLeave: widget.onLeave)),
+            MoneyPage(pc: widget.pc, sms: sms, front: at == 1, onSms: messages),
+            RefreshIndicator(onRefresh: refresh, color: s.accent, backgroundColor: s.menu, child: PhonePage(health: health, sms: sms, onSms: messages)),
+            RefreshIndicator(onRefresh: refresh, color: s.accent, backgroundColor: s.menu, child: PcPage(pc: widget.pc, status: pcStatus, error: pcError, front: at == 3, onLeave: widget.onLeave)),
           ])),
           Positioned(left: 14, right: 14, bottom: 10, child: Builder(builder: (c) => MediaQuery.viewInsetsOf(c).bottom > 0 ? const SizedBox() : RepaintBoundary(child: Dock(at: at, onGo: go)))),
           ])),
@@ -302,7 +306,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
 }
 
 /// What the dock covers at the bottom of a page (nothing while the keyboard is up: it hides then).
-const dockRoom = 88.0;
+const dockRoom = dockRoomBelow;
 
 class DockRoom extends StatelessWidget {
   const DockRoom({super.key});
@@ -690,7 +694,7 @@ class PhonePage extends StatelessWidget {
         Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           const Text('Message access', style: TextStyle(fontWeight: FontWeight.w600, fontSize: 15)),
           const SizedBox(height: 3),
-          Text(sms == 'granted' ? 'Allowed. Ready for transactions, which come next.' : 'Not allowed yet. Set it up for transactions, which come next.', style: TextStyle(color: s.dim, fontSize: 13, height: 1.4)),
+          Text(sms == 'granted' ? 'Allowed. The Money page finds your spending with it.' : 'Not allowed. The Money page needs it to find your spending.', style: TextStyle(color: s.dim, fontSize: 13, height: 1.4)),
         ])),
         Icon(Icons.chevron_right, color: s.faint),
       ])))),
@@ -796,7 +800,7 @@ class _MessagesPageState extends State<MessagesPage> with WidgetsBindingObserver
         Glass(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           Icon(Icons.lock_outline, color: s.accent, size: 26),
           const SizedBox(height: 14),
-          Text('LuckyLook will find your spending in bank messages. That part comes next: for now it only asks for the permission, and this version reads no messages at all.', style: TextStyle(color: s.dim, height: 1.5)),
+          Text('With this, the Money page finds your spending in the messages your bank sends. They’re read on this phone only and never leave it. Messages from people are skipped, and one-time codes are never kept.', style: TextStyle(color: s.dim, height: 1.5)),
         ])),
         const SizedBox(height: 14),
         if (granted) Rise(child: Glass(edge: s.green.withValues(alpha: .5), child: Row(children: [

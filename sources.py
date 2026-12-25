@@ -16,7 +16,7 @@ MAX_QUOTE = 8000  # characters of selected text sent along with one
 OPENED = {"read_file", "look_at_image", "transcribe"}
 FOUND = {"search_content", "search_meaning"}
 SERVICES = {"gmail": "Gmail", "calendar": "Google Calendar", "drive_files": "Google Drive", "github": "GitHub",
-            "notion_search": "Notion", "todoist": "Todoist", "browser_history": "Browsing history", "clipboard": "Clipboard",
+            "notion_search": "Notion", "todoist": "Todoist", "spending": "Your transactions", "browser_history": "Browsing history", "clipboard": "Clipboard",
             "look_at_screen": "Your screen"}
 # answers that mean nothing was read, though the tool itself ran fine
 NOTHING = re.compile(r"(?i)(error|refused|not a file|binary file|can only|only |no |nothing |the page has no text|couldn't|"

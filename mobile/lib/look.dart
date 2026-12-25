@@ -636,12 +636,12 @@ class Lamp extends StatelessWidget {
   Widget build(BuildContext context) => Container(width: 8, height: 8, decoration: BoxDecoration(shape: BoxShape.circle, color: colour, boxShadow: [BoxShadow(color: colour.withValues(alpha: .7), blurRadius: 8)]));
 }
 
-/// The three pages, in a floating pane.
+/// The pages, in a floating pane.
 class Dock extends StatelessWidget {
   const Dock({super.key, required this.at, required this.onGo});
   final int at;
   final void Function(int) onGo;
-  static const pages = [(Icons.auto_awesome_outlined, 'Chat'), (Icons.smartphone_outlined, 'This phone'), (Icons.laptop_windows_outlined, 'My PC')];
+  static const pages = [(Icons.auto_awesome_outlined, 'Chat'), (Icons.account_balance_wallet_outlined, 'Money'), (Icons.smartphone_outlined, 'This phone'), (Icons.laptop_windows_outlined, 'My PC')];
 
   @override
   Widget build(BuildContext context) {
