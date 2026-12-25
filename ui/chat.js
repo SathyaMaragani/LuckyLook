@@ -193,7 +193,9 @@ LL.hero = function (logo, title, text, suggestions) {
   img.alt = "";
   e.append(el("h1", "", title), el("p", "", text));
   const s = e.appendChild(el("div", "suggest"));
-  suggestions.forEach((t, i) => {
+  const mine = LL.ideas || { mode: "smart", list: [] };  // (Settings › General)
+  const shown = mine.mode === "off" ? [] : mine.mode === "own" && mine.list.length ? mine.list : [...mine.list, ...suggestions].filter((t, i, all) => all.findIndex((o) => o.toLowerCase().replace(/\W+$/, "") === t.toLowerCase().replace(/\W+$/, "")) === i).slice(0, suggestions.length);
+  shown.forEach((t, i) => {
     const b = s.appendChild(el("button", "", t));
     b.style.setProperty("--n", i);
     b.onclick = () => send(t);
@@ -228,11 +230,104 @@ document.addEventListener("pointermove", (e) => {  // the light on the card unde
 function nearBottom(log) { return log.scrollHeight - log.scrollTop - log.clientHeight < 120; }
 function follow(log, stick) { if (stick) log.scrollTop = log.scrollHeight; }
 
+// ---------- text selected in another app (its shortcut: lucky.selected) ----------
+LL.quote = "";
+LL.selected = function (text, why) {
+  if (why) toast(why);
+  if (!text || document.body.classList.contains("busy")) return;
+  LL.quote = text;
+  tray();
+  $("#q").focus();
+};
+LL.takeQuote = () => { const t = LL.quote; LL.quote = ""; tray(); return t; };
+
+// ---------- the / menu: commands, saved skills and workspaces ----------
+const COMMANDS = [
+  { name: "new", what: "Start a new chat", act: "new" },
+  { name: "undo", what: "Put back the last file change", say: "undo that" },
+  { name: "briefing", what: "Your day, with what's due", say: "daily briefing" },
+  { name: "plan", what: "Put today's to-dos in order", say: "plan my day" },
+  { name: "review", what: "What got done today", say: "end of day review" },
+  { name: "todo", what: "What's on your list", say: "what's on my list?" },
+  { name: "remind", what: "Set a reminder", type: "remind me " },
+  { name: "remember", what: "Save something about you", type: "remember that " },
+  { name: "find", what: "Search files, memories and accounts", type: "search everywhere for " },
+  { name: "space", what: "Free space on your drives", say: "how much disk space" },
+  { name: "settings", what: "Open Settings", act: "settings" },
+];
+let slash = null, picked = 0, own = [];
+function slashMenu() {
+  const box = $("#q"), m = /^\/(\S*( \S*)*)$/.exec(box.value), list = $("#slash");
+  if (!m) { slash = null; return list?.classList.add("hidden"); }
+  const word = m[1].toLowerCase();
+  const all = [...COMMANDS, ...(WHERE === "popup" ? [{ name: "widget", what: "Show or hide the top tab", say: "/widget" }, { name: "quit", what: "Close LuckyLook", say: "/quit" }] : []), ...own];
+  slash = all.filter((c) => c.name.toLowerCase().includes(word)).sort((a, b) => b.name.toLowerCase().startsWith(word) - a.name.toLowerCase().startsWith(word));
+  picked = Math.min(picked, Math.max(slash.length - 1, 0));
+  const menu = list || document.body.appendChild(Object.assign(el("div", "menu"), { id: "slash" })), b = (box.closest(".composer") || box.closest(".search")).getBoundingClientRect();
+  menu.setAttribute("role", "listbox");
+  menu.replaceChildren(...slash.map((c, i) => {
+    const e = el("button", i === picked ? "on" : "");
+    e.setAttribute("role", "option");
+    e.setAttribute("aria-selected", i === picked);
+    e.append(el("b", "", "/" + c.name), el("span", "", c.what));
+    e.onmousedown = (ev) => { ev.preventDefault(); choose(c); };
+    return e;
+  }));
+  if (!slash.length) menu.append(el("div", "hint", "No command by that name. Esc to go back."));
+  menu.classList.remove("hidden");
+  menu.style.left = b.left + "px";
+  menu.style.width = Math.min(b.width, 420) + "px";
+  const up = b.top > innerHeight / 2;
+  menu.style.top = up ? "" : b.bottom + 6 + "px";
+  menu.style.bottom = up ? innerHeight - b.top + 6 + "px" : "";
+  menu.children[picked]?.scrollIntoView({ block: "nearest" });
+}
+function choose(c) {
+  const box = $("#q");
+  box.value = c.type || "";
+  slashMenu();
+  window.grow?.();
+  if (c.say) send(c.say);
+  if (c.act) LL.act(c.act);
+  if (c.type) box.focus();
+}
+$("#q")?.addEventListener("input", () => { if ($("#q").value === "/") { picked = 0; api().commands().then((c) => { own = c; slashMenu(); }).catch(() => {}); } slashMenu(); });
+$("#q")?.addEventListener("blur", () => $("#slash")?.classList.add("hidden"));
+$("#q")?.addEventListener("keydown", (e) => {  // (first in line: before recall and send)
+  if (!slash || $("#slash").classList.contains("hidden")) return;
+  const step = { ArrowDown: 1, ArrowUp: -1 }[e.key];
+  if (step && slash.length) { picked = (picked + step + slash.length) % slash.length; slashMenu(); }
+  else if (["Enter", "Tab"].includes(e.key)) { if (slash[picked]) choose(slash[picked]); }
+  else if (e.key === "Escape") { $("#q").value = ""; slashMenu(); }
+  else return;
+  e.preventDefault();
+  e.stopImmediatePropagation();
+  e.stopPropagation();
+});
+
 // ---------- files for the next question: dropped, pasted or picked (Python checks them, then calls LL.attach) ----------
 LL.files = [];
 function tray() {
   const box = $("#tray");
   box.innerHTML = "";
+  if (LL.editing) {
+    const e = box.appendChild(el("span", "file note")), x = el("button", "", "×");
+    x.title = "Stop editing";
+    x.setAttribute("aria-label", "Stop editing");
+    x.onclick = () => { LL.files = []; LL.quote = ""; $("#q").value = ""; LL.edit(null); $("#q").focus(); };
+    e.append(el("i", "ic ic-pencil"), el("span", "name", replaces(LL.editing) ? "Editing: replaces the last answer" :
+      "Asks this again below" + (LL.editing.again ? "" : ". What it did stays done")), x);
+  }
+  if (LL.quote) {
+    const e = box.appendChild(el("span", "file quote")), x = el("button", "", "×");
+    e.title = LL.quote.slice(0, 600);
+    x.title = "Leave this out";
+    x.setAttribute("aria-label", "Leave out the selected text");
+    x.onclick = () => { LL.quote = ""; tray(); $("#q").focus(); };
+    e.append(el("i", "ic ic-doc"), el("span", "name", "“" + LL.quote.replace(/\s+/g, " ").slice(0, 70) + "”"), x);
+    if (!LL.editing) for (const [name, ask] of [["Explain", "Explain this simply"], ["Summarize", "Summarize this"], ["Translate", "Translate this to English"], ["Fix writing", "Fix the spelling and grammar of this, keeping its meaning and tone"]])
+      box.appendChild(el("button", "quick", name)).onclick = () => send(ask);
+  }
   for (const f of LL.files) {
     const e = box.appendChild(el("span", "file")), x = el("button", "", "×");
     e.title = f.path;
@@ -251,6 +346,51 @@ LL.attach = function (files) {
   tray();
   $("#q").focus();
 };
+// Edit and Ask again: the question goes back in the box. If it's the last one and its answer changed nothing, the new
+// answer takes its place; otherwise it's asked again below (what was done stays done).
+LL.editing = null;
+LL.edit = function (t) {
+  LL.editing = t;
+  if (t) {
+    if (document.body.classList.contains("busy")) { LL.editing = null; return; }
+    $("#q").value = t.asked[0];
+    LL.files = [...t.asked[1]];
+    LL.quote = t.asked[2] || "";
+    $("#q").focus();
+  }
+  tray();
+};
+const replaces = (t) => t && t.el.isConnected && t.el === $("#log").lastElementChild && (t.again || !t.saved);
+LL.takeEdit = function (spoken) {  // the turn to replace, or null; takes it off the page
+  const t = LL.editing;
+  LL.editing = null;
+  if (spoken || !replaces(t)) return null;
+  t.el.remove();
+  return t;
+};
+// ↑ and ↓ in an empty box: earlier questions, the newest first
+const past = [];
+let back = 0, recalled = null;
+function recall(e) {
+  const box = $("#q");
+  if (!["ArrowUp", "ArrowDown"].includes(e.key) || e.shiftKey || e.ctrlKey || e.altKey || e.isComposing) return;
+  if (box.value !== (recalled ?? "")) { back = 0; recalled = null; if (box.value) return; }  // something else is typed there
+  if (!recalled) back = 0;
+  const to = back + (e.key === "ArrowUp" ? 1 : -1);
+  if (to < 0 || to > past.length) return;
+  e.preventDefault();
+  back = to;
+  recalled = to ? past[past.length - to] : null;
+  box.value = recalled ?? "";
+  window.grow?.();
+}
+function remember(q) {
+  if (past[past.length - 1] !== q) past.push(q);
+  back = 0;
+  recalled = null;
+}
+$("#q")?.addEventListener("keydown", recall);
+
 LL.takeFiles = () => { const f = LL.files; LL.files = []; tray(); return f; };
 LL.askAbout = (n) => n > 1 ? "What are these files about?" : "What is this file about?";  // files, but no question typed
 let dropTimer = null;
@@ -289,6 +429,15 @@ LL.addTurn = function (q, html, more = {}) {
   $(".empty")?.remove();
   const t = { el: el("section", "turn") };
   const said = t.el.appendChild(el("div", "q", q));
+  t.asked = [q, more.files || [], more.quote || ""];
+  if (more.quote) said.prepend(el("blockquote", "", more.quote.length > 280 ? more.quote.slice(0, 280) + "…" : more.quote));
+  Object.assign(t, { again: more.again, undo: more.undo, saved: html != null });
+  const pen = said.appendChild(el("button", "pen"));
+  pen.append(el("i", "ic ic-pencil"));
+  pen.title = "Edit and ask again";
+  pen.setAttribute("aria-label", pen.title);
+  pen.onclick = () => LL.edit(t);
+  remember(q);
   if (more.files?.length) {
     const box = said.appendChild(el("div", "files"));
     for (const f of more.files) {
@@ -304,16 +453,16 @@ LL.addTurn = function (q, html, more = {}) {
   t.meta = t.el.appendChild(el("div", "meta"));
   if (html != null) {
     t.a.innerHTML = html;
-    copyButton(t, t.a.innerText);
+    tools(t, t.a.innerText);
   }
   log.append(t.el);
   return t;
 };
 
-LL.begin = function (q, files = []) {
+LL.begin = function (q, files = [], replaced = null, quote = "") {
   const log = $("#log");
-  turn = LL.addTurn(q, null, { files });
-  turn.asked = [q, files];
+  turn = LL.addTurn(q, null, { files, quote });
+  turn.replaced = replaced;
   turn.el.classList.add("new");  // (not for a chat loaded from disk: many at once)
   FX.wave($("#send") || $("#q"));
   turn.start = performance.now();
@@ -395,13 +544,40 @@ LL.done = function (html, meta, raw) {
   if (meta.note) turn.a.append(el("p", "hint", meta.note));
   turn.meta.append(el("span", "", meta.seconds + " s"));
   if (meta.steps.length) turn.meta.append(el("span", "", meta.steps.length + (meta.steps.length > 1 ? " steps" : " step")));
-  copyButton(turn, raw);
+  Object.assign(turn, { again: meta.again, undo: meta.undo, saved: meta.saved });
+  if (!meta.saved && turn.replaced) turn.el.before(turn.replaced.el);  // no new answer: the old one is still what's saved
+  tools(turn, raw);
   follow(log, stick);
   turn = null;
   LL.afterDone && LL.afterDone();
 };
 
-function copyButton(t, text) {
+function tools(t, text) {  // the buttons under an answer
+  const again = t.meta.appendChild(el("button", "again", "Ask again"));
+  again.onclick = () => {
+    if (document.body.classList.contains("busy")) return;
+    const draft = $("#q").value, files = LL.files, quote = LL.quote;
+    LL.edit(t);
+    send(t.asked[0]);
+    $("#q").value = draft;  // (what was being written stays)
+    LL.files = files;
+    LL.quote = quote;
+    tray();
+  };
+  if (t.undo) {
+    const u = t.meta.appendChild(el("button", "undo"));
+    u.append(el("i", "ic ic-undo"), "Undo");
+    u.onclick = async () => {
+      const what = await api().undo_what(t.undo);
+      if (!what) { u.remove(); return toast("There's nothing left to undo here."); }
+      if (!confirm(what[0].toUpperCase() + what.slice(1))) return;
+      try {
+        const r = await api().undo(t.undo);
+        t.a.append(el("p", "hint undone", r.text[0].toUpperCase() + r.text.slice(1)));
+        if (!r.left) u.remove();
+      } catch (e) { toast(String(e.message || e)); }
+    };
+  }
   const b = t.meta.appendChild(el("button", "", "Copy"));
   b.onclick = () => { api().copy(text); b.textContent = "Copied ✓"; setTimeout(() => (b.textContent = "Copy"), 1400); };
 }
@@ -410,7 +586,9 @@ LL.fail = function (text) {
   if (turn) {  // the question goes back where it was typed
     if (!$("#q").value) $("#q").value = turn.asked[0];
     LL.files = turn.asked[1];
+    LL.quote = turn.asked[2];
     tray();
+    if (turn.replaced) turn.el.before(turn.replaced.el);
     turn.el.remove();
     turn = null;
   }
@@ -446,7 +624,7 @@ window.addEventListener("pywebviewready", () => {
   if (speak) speak.onclick = () => api().speak_toggle().then(LL.speakState);
 });
 
-LL.clear = function () { $("#log").innerHTML = ""; LL.onClear && LL.onClear(); };
+LL.clear = function () { LL.edit(null); $("#log").innerHTML = ""; LL.onClear && LL.onClear(); };
 LL.frost = function (url) { $("#frost").style.backgroundImage = `url("${url}")`; };
 
 function toast(text) {
@@ -454,6 +632,8 @@ function toast(text) {
   setTimeout(() => t.remove(), 3200);
 }
 LL.toast = toast;
+// a button whose call failed says why, instead of seeming to do nothing
+window.addEventListener("unhandledrejection", (e) => { if (e.reason?.message) toast(String(e.reason.message)); });
 
 // clicks inside answers: file chips open (⋯ or right-click shows them in Explorer), links open in Edge, code copies
 document.addEventListener("click", (e) => {

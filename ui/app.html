@@ -8,6 +8,7 @@
   <aside class="side">
     <div class="brand drag"><img src="LOGO.png" alt="">LuckyLook</div>
     <button class="newchat" id="new"><i class="ic ic-plus"></i>New chat</button>
+    <label class="find side-find"><i class="ic ic-search"></i><input id="chat-find" placeholder="Search chats" spellcheck="false" aria-label="Search chats" title="Ctrl+K"></label>
     <nav id="chats"></nav>
     <button class="newchat settings-btn" id="open-work"><i class="ic ic-folder"></i>Workspace</button>
     <button class="newchat settings-btn" id="open-settings" style="margin-top:0"><i class="ic ic-gear"></i>Settings</button>
@@ -62,7 +63,14 @@
             <label class="opt"><span><b>Start with Windows</b><small>Ready in the background when you sign in, so reminders and the shortcut work.</small></span><input type="checkbox" class="switch" data-set="startup"></label>
             <label class="opt"><span><b>Tab at the top of the screen</b><small>Hover to pull it down, click to open the popup.</small></span><input type="checkbox" class="switch" data-set="tab"></label>
             <div class="opt"><span><b>Shortcut</b><small id="hotkey-now"></small></span><button class="btn" data-do="hotkey">Change…</button></div>
+            <div class="opt"><span><b>Ask about selected text</b><small id="ask-key-help">Select text in any app and press this: explain, summarize, translate or fix it.</small></span><select id="ask-key" aria-label="Shortcut for selected text"></select></div>
+            <label class="opt"><span><b>Tell me when an answer is ready</b><small>A notification if you've gone to another window, also when something waits for your Allow. It never shows the answer.</small></span><input type="checkbox" class="switch" data-set="notify"></label>
+            <div class="opt"><span><b>Start screen ideas</b><small>Smart uses questions you've asked more than once.</small></span><div class="seg" data-pick="ideas"><button value="smart">Smart</button><button value="own">My own</button><button value="off">Off</button></div></div>
+            <textarea id="my-ideas" class="doc-text small hidden" placeholder="One idea per line, up to 8" aria-label="My ideas, one per line"></textarea>
+            <div class="opt"><span><b>Keys in this window</b><small><kbd>Ctrl N</kbd> new chat · <kbd>Ctrl K</kbd> search chats · <kbd>Ctrl ,</kbd> Settings · <kbd>/</kbd> commands · <kbd>↑</kbd> earlier questions</small></span></div>
             <div class="opt"><span><b>LuckyLook</b><small>Restart applies changes made by hand in its files.</small></span><span class="row-btns"><button class="btn" data-do="folder">Open folder</button><button class="btn" data-do="restart">Restart</button><button class="btn" id="quit">Quit</button></span></div>
+            <div class="opt"><span><b>Reset settings</b><small>Back to how they were at first. Accounts, private folders and windows, memories and chats stay.</small></span><button class="btn" id="reset">Reset…</button></div>
+            <div class="opt"><span><b>Advanced</b><small>MCP servers, trusted skill keys and experiments are set by hand in local_settings.py.</small></span><button class="btn" data-do="private">Open file</button></div>
           </section>
           <section class="card" data-tab="Answers" data-icon="chip">
             <div class="opt"><span><b>AI model</b><small id="model-now"></small></span><select id="model-pick" aria-label="AI model"></select></div>
@@ -71,8 +79,10 @@
             <div class="opt"><span><b>Power use</b><small id="mode-help"></small></span><select id="mode-pick" aria-label="Power use">
               <option value="auto">Auto</option><option value="balanced">Balanced</option><option value="performance">Performance</option><option value="eco">Eco</option><option value="gaming">Gaming</option>
             </select></div>
+            <div class="opt"><span><b>How much it reads at once</b><small>Longer fits more of a chat or document, but needs more graphics memory and can be slower.</small></span><div class="seg" data-pick="context"><button value="16384">Normal</button><button value="24576">Long</button><button value="32768">Longest</button></div></div>
             <div class="opt"><span><b>Free the graphics card now</b><small>Takes the AI model out of memory. It loads again with your next question.</small></span><button class="btn" id="free">Free memory</button></div>
-            <div class="opt"><span><b>About me</b><small>What LuckyLook should know about you, and the People list for names.</small></span><button class="btn" data-do="aboutme">Edit…</button></div>
+            <div class="opt"><span><b>About me</b><small>What LuckyLook should know about you: your name, city, work, and under “## People” the names it should spell right.</small></span><button class="btn" id="about-save" disabled>Save</button></div>
+            <textarea id="about" class="doc-text small" spellcheck="true" aria-label="About me"></textarea>
           </section>
           <section class="card" data-tab="Voice" data-icon="mic">
             <label class="opt"><span><b>Listen for “Hey Lucky”</b><small>The mic stays open while this is on; Windows shows its mic icon.</small><small class="warn hidden" id="mic-error"></small></span><input type="checkbox" class="switch" data-set="wake"></label>
@@ -85,11 +95,13 @@
             <label class="opt"><span><b>Talk over it to interrupt</b><small>Speaking while it talks stops it and it listens. Best with headphones: through speakers its own voice could stop it.</small></span><input type="checkbox" class="switch" data-set="barge"></label>
           </section>
           <section class="card" data-tab="Files" data-icon="folder">
-            <div class="opt"><span><b>Index</b><small>Find new files now instead of at the next 6-hour pass.</small></span><button class="btn" data-do="reindex">Reindex now</button></div>
-            <label class="opt"><span><b>Notice changes within seconds</b><small>New and changed files show up almost at once, for a little more battery use. Applies after a restart.</small></span><input type="checkbox" class="switch" data-set="live"></label>
+            <div class="opt"><span><b>Index</b><small>Find new files now instead of at the next full update.</small></span><button class="btn" data-do="reindex">Reindex now</button></div>
+            <label class="opt"><span><b>Notice changes within seconds</b><small>New and changed files show up almost at once, for a little more battery use.</small></span><input type="checkbox" class="switch" data-set="live"></label>
+            <div class="opt"><span><b>Drives to search</b><small>Files on a drive you turn off leave the index at once.</small></span></div>
+            <div id="drives-list" class="list"></div>
+            <div class="opt"><span><b>Full update every</b><small>Goes through all drives again for anything missed.</small></span><div class="seg" data-pick="hours"><button value="3">3 h</button><button value="6">6 h</button><button value="12">12 h</button><button value="24">Day</button></div></div>
             <div class="opt"><span><b>Private folders</b><small>LuckyLook never indexes, lists, reads or searches these. It stops at once.</small></span><button class="btn primary" id="private-add">Add folder…</button></div>
             <div id="private-list"></div>
-            <div class="opt"><span><b>Private windows</b><small>Window titles blacked out whenever it looks at your screen, in local_settings.py.</small></span><button class="btn" data-do="private">Edit…</button></div>
             <div class="opt"><span><b>Pasted pictures</b><small id="pasted-now"></small></span><button class="btn" id="pasted-clear">Clear…</button></div>
           </section>
           <section class="card" data-tab="Memory" data-icon="chat">
@@ -106,13 +118,27 @@
           </section>
           <section class="card" data-tab="Accounts" data-icon="globe">
             <div class="opt"><span><b>Telegram</b><small id="tg-status">…</small></span><span class="row-btns"><button class="btn primary" id="tg-connect" data-do="telegram">Connect…</button><button class="btn hidden" id="tg-disconnect">Disconnect</button></span></div>
-            <label class="opt"><span><b>Phone companion</b><small>Ask from your phone through your own Telegram bot (make one with @BotFather, put PHONE_BOT_TOKEN in local_settings.py). It answers only you, and actions ask there first. Anyone using your Telegram could ask too.</small></span><input type="checkbox" class="switch" data-set="phone"></label>
+            <div class="opt"><span><b>Telegram messages an hour</b><small>The most LuckyLook may send, so your account never looks like a bulk sender.</small></span><div class="seg" data-pick="sends"><button value="1">1</button><button value="3">3</button><button value="5">5</button><button value="10">10</button></div></div>
             <div id="services"></div>
-            <div class="opt"><span><b>Add or remove a key</b><small>Keys for these services live in local_settings.py on this PC. The README has the steps for each.</small></span><button class="btn" data-do="private">Edit…</button></div>
+            <label class="opt"><span><b>Answer me on my phone</b><small>Ask through your own Telegram bot, once its key is saved above. It answers only you, and actions ask there first. Anyone using your Telegram could ask too.</small></span><input type="checkbox" class="switch" data-set="phone"></label>
+            <label class="opt"><span><b>Send email and add events</b><small>Lets LuckyLook send a draft it wrote and add calendar events, each only after your Allow. After turning this on, sign in to Google again above.</small></span><input type="checkbox" class="switch" data-set="google_write"></label>
+            <div class="opt"><span><b>Check connections</b><small>Asks each connected service who you are there.</small></span><button class="btn" id="check-accounts">Check</button></div>
+            <pre id="accounts-result" class="doc-text small hidden"></pre>
+          </section>
+          <section class="card" data-tab="Apps" data-icon="app">
+            <label class="opt"><span><b>Use other apps for me</b><small>Lets LuckyLook press buttons and type in other programs (“press Play in Spotify”). Every press asks you first. Private windows and password boxes are never touched.</small></span><input type="checkbox" class="switch" data-set="computer"></label>
+            <div class="opt" id="computer-apps-row"><span><b>Only in these apps</b><small>Leave this empty to allow any app.</small></span><span class="adder"><input class="field" data-program="computer_apps" placeholder="Spotify.exe" aria-label="App to allow"><button class="btn">Add</button></span></div>
+            <div class="list" data-list="computer_apps"></div>
+            <div class="opt"><span><b>Open websites in</b><small>The Edge profile used when you ask to open or play something. Private ones aren't listed.</small></span><select id="edge-pick" aria-label="Edge profile"></select></div>
+            <div class="opt"><span><b>Games</b><small>Programs that switch to Gaming mode even in a borderless window (with Power use on Auto).</small></span><span class="adder"><input class="field" data-program="games" placeholder="game.exe" aria-label="Game to add"><button class="btn">Add</button></span></div>
+            <div class="list" data-list="games"></div>
+            <label class="opt"><span><b>Free the graphics card for games</b><small>Takes the AI model out of memory while Gaming mode is on.</small></span><input type="checkbox" class="switch" data-set="gaming_unload"></label>
           </section>
           <section class="card" data-tab="Privacy" data-icon="lock">
             <label class="opt"><span><b>Answers from the internet</b><small>Weather, web searches, reading web pages and connected accounts. Off: LuckyLook looks nothing up online (Telegram still works, and it can still open a website you name).</small></span><input type="checkbox" class="switch" data-set="online"></label>
             <label class="opt"><span><b>Browsing history</b><small id="history-help">Lets it answer “what was that site I visited yesterday?” from Edge and Chrome. Only read when you ask.</small></span><input type="checkbox" class="switch" data-set="history"></label>
+            <div class="opt"><span><b>Private windows</b><small>Windows with these words in their title are blacked out when it looks at your screen, and never read or used.</small></span><span class="adder" id="window-add"><input class="field" placeholder="Part of the title" aria-label="Part of a private window's title"><button class="btn">Add</button></span></div>
+            <div id="window-list" class="list"></div>
             <div class="opt"><span><b>Saved chats</b><small id="chats-now"></small></span><button class="btn" id="chats-clear">Delete all…</button></div>
             <div class="opt"><span><b>What LuckyLook did</b><small>Every action, with your answer. Never message text or file contents.</small></span></div>
             <div id="activity"></div>
@@ -122,6 +148,10 @@
             <div class="opt"><input id="bk-folder" class="field" placeholder="Folder, e.g. C:\Users\you\OneDrive\LuckyLook" aria-label="Backup folder"><button class="btn" id="bk-pick">Choose…</button></div>
             <div class="opt"><input id="bk-pass" class="field" type="password" placeholder="Passphrase" aria-label="Passphrase"><button class="btn primary" id="bk-make">Back up</button></div>
             <div class="opt"><span><small>To restore, put the backup file's full path in the first box.</small></span><button class="btn" id="bk-restore">Restore</button></div>
+          </section>
+          <section class="card" data-tab="Setup check" data-icon="check">
+            <div class="opt"><span><b>Is everything ready?</b><small>Checks what LuckyLook needs. Buttons appear next to anything that needs fixing.</small></span><button class="btn" id="setup-again">Check again</button></div>
+            <div id="setup"></div>
           </section>
           <div class="hint hidden" id="set-none">No setting matches that.</div>
         </div>
@@ -136,7 +166,7 @@
         <button class="icon-btn mic" id="mic" title="Talk (or say “Hey Lucky”)"><i class="ic ic-mic"></i></button>
         <button class="send" id="send" title="Send (Enter)"><i class="ic ic-send"></i><i class="ic ic-stop"></i></button>
       </div>
-      <div class="hint">Enter to send · Shift+Enter for a new line · every action asks you first</div>
+      <div class="hint">Enter to send · Shift+Enter for a new line · / for commands · every action asks you first</div>
     </div>
   </main>
   <aside class="glance" id="glance">
@@ -145,6 +175,7 @@
       <h4><i class="ic ic-chip"></i>AI model</h4>
       <div class="big" id="g-model">…</div>
       <div class="sub" id="g-model-sub"></div>
+      <button class="btn primary hidden" id="g-start">Start Ollama</button>
     </section>
     <section class="card">
       <h4><i class="ic ic-cpu"></i>This PC</h4>
@@ -178,6 +209,7 @@
     </section>
   </aside>
 </div>
+<div id="menu" class="menu hidden" role="menu"></div>
 <div id="dropzone"><div class="drop-core"></div><b>Drop to ask about it</b><span>Files, pictures, recordings or a folder</span></div>
 <script src="chat.js"></script>
 <script>
@@ -188,34 +220,107 @@ const SUGGEST = ["What's eating my disk?", "Play some lofi music", "Find my resu
 
 const empty = () => LL.hero($(".brand img").src, "What can I find for you?", "Files, apps, your screen, your PC's health. All answered on this PC.", SUGGEST);
 
+let asked = 0;
 async function chats() {
-  const list = await api().chats(), nav = $("#chats");
+  const words = $("#chat-find").value.trim(), n = ++asked, nav = $("#chats");
+  const list = words ? await api().search_chats(words) : await api().chats();
+  if (n !== asked || nav.querySelector("input")) return;  // a newer search took over, or a name is being typed
   nav.classList.toggle("first", !nav.children.length);  // they slide in once, not after every answer
   nav.innerHTML = "";
   const day = 86400, now = Date.now() / 1000;
   let group = "";
+  if (words && !list.length) nav.append(el("div", "group", "No chat has those words"));
   for (const c of list) {
-    const g = now - c.when < day ? "Today" : now - c.when < 7 * day ? "This week" : "Earlier";
+    const g = words ? "Found" : c.pinned ? "Pinned" : now - c.when < day ? "Today" : now - c.when < 7 * day ? "This week" : "Earlier";
     if (g !== group) nav.append(el("div", "group", (group = g)));
-    const row = nav.appendChild(el("div", "chatrow" + (c.id === chat ? " on" : "")));
-    row.append(el("i", "ic ic-chat"), el("span", "t", c.title));
-    const del = row.appendChild(el("button", "del", ""));
-    del.append(el("i", "ic ic-trash"));
-    del.title = "Delete this chat";
-    del.onclick = async (e) => { e.stopPropagation(); await api().delete(c.id); if (c.id === chat) fresh(); chats(); };
+    const row = nav.appendChild(el("div", "chatrow" + (c.id === chat ? " on" : ""))), t = el("span", "t", c.title);
+    row.title = c.title;
+    if (c.snippet) t.append(el("small", "", c.snippet));
+    const more = el("button", "more");
+    more.append(el("i", "ic ic-dots"));
+    more.title = "Rename, pin, export or delete";
+    more.setAttribute("aria-label", `${more.title}: ${c.title}`);
+    more.onclick = (e) => { e.stopPropagation(); const b = more.getBoundingClientRect(); chatMenu(c, row, b.left, b.bottom + 4); };
+    row.append(el("i", "ic " + (c.pinned ? "ic-pin" : "ic-chat")), t, more);
     row.onclick = () => openChat(c);
+    row.oncontextmenu = (e) => chatMenu(c, row, e.clientX, e.clientY);
   }
   [...nav.children].forEach((e, i) => e.style.setProperty("--n", Math.min(i, 14)));
+}
+let findTimer = null;
+$("#chat-find").oninput = () => { clearTimeout(findTimer); findTimer = setTimeout(chats, 200); };
+$("#chat-find").onkeydown = (e) => { if (e.key === "Escape") { e.target.value = ""; chats(); q.focus(); } };
+document.addEventListener("keydown", (e) => { 
+  if (e.key === "Escape" && !$("#settings").classList.contains("hidden") && !e.target.matches("input, textarea, select")) showChat();
+  if (!e.ctrlKey || e.altKey || e.shiftKey) return;
+  const go = { k: () => $("#chat-find").select(), n: fresh, ",": () => LL.act("settings") }[e.key.toLowerCase()];
+  if (go) { e.preventDefault(); go(); }
+});
+LL.act = (what) => what === "new" ? fresh() : showSettings(true);
+
+function chatMenu(c, row, x, y) {
+  const menu = $("#menu"), tell = (e) => LL.toast(String(e.message || e));
+  const item = (icon, text, fn, cls = "") => {
+    const b = menu.appendChild(el("button", cls));
+    b.setAttribute("role", "menuitem");
+    b.append(el("i", "ic ic-" + icon), text);
+    b.onclick = () => { menu.classList.add("hidden"); fn(); };
+  };
+  const save = (kind) => () => api().export_chat(c.id, kind).then((name) => LL.toast(`Saved ${name} in Downloads`)).catch(tell);
+  menu.innerHTML = "";
+  item("pencil", "Rename", () => rename(c, row));
+  item("pin", c.pinned ? "Unpin" : "Pin to the top", () => api().pin(c.id, !c.pinned).then(chats).catch(tell));
+  item("doc", "Export as Word", save("docx"));
+  item("file", "Export as PDF", save("pdf"));
+  item("code", "Export as Markdown", save("md"));
+  item("trash", "Delete", async () => {
+    if (!confirm(`Delete “${c.title}” for good?`)) return;
+    await api().delete(c.id);
+    if (c.id === chat) fresh();
+    chats();
+  }, "danger");
+  menu.classList.remove("hidden");
+  menu.style.left = Math.min(x, innerWidth - menu.offsetWidth - 8) + "px";
+  menu.style.top = Math.min(y, innerHeight - menu.offsetHeight - 8) + "px";
+  menu.firstChild.focus();
+}
+document.addEventListener("pointerdown", (e) => { if (!e.target.closest("#menu")) $("#menu").classList.add("hidden"); });
+$("#menu").onkeydown = (e) => {
+  const step = { ArrowDown: 1, ArrowUp: -1 }[e.key], all = [...$("#menu").children];
+  if (step) { e.preventDefault(); all[(all.indexOf(document.activeElement) + step + all.length) % all.length].focus(); }
+  if (e.key === "Escape") $("#menu").classList.add("hidden");
+};
+
+function rename(c, row) {
+  const box = el("input", "rename");
+  box.value = c.title;
+  row.querySelector(".t").replaceWith(box);
+  row.onclick = null;
+  let over = false;
+  const end = (keep) => {
+    if (over) return;
+    over = true;
+    const name = box.value.trim();
+    box.remove();
+    if (!keep || !name || name === c.title) return chats();
+    api().rename(c.id, name).then(() => { if (c.id === chat) $("#title").textContent = name; }).catch((e) => LL.toast(String(e.message || e))).finally(chats);
+  };
+  box.onkeydown = (e) => { if (e.key === "Enter") end(true); if (e.key === "Escape") end(false); };
+  box.onblur = () => end(true);
+  box.select();
 }
 
 async function openChat(c) {
   if (document.body.classList.contains("busy")) return;
   showSettings(false);
   chat = c.id;
+  LL.edit(null);
   $("#title").textContent = c.title;
   log.innerHTML = "";
   for (const t of await api().load(c.id)) LL.addTurn(t.q, t.html, t);
   log.scrollTop = log.scrollHeight;
+  const hit = c.turn != null && log.children[c.turn];  // found by its words: go there
+  if (hit) { hit.scrollIntoView({ block: "start" }); hit.classList.add("hit"); }
   chats();
 }
 
@@ -223,6 +328,7 @@ function fresh() {
   if (document.body.classList.contains("busy")) return;
   showSettings(false);
   chat = "";
+  LL.edit(null);
   $("#title").textContent = "New chat";
   log.innerHTML = "";
   empty();
@@ -236,13 +342,13 @@ async function send(text, spoken = false) {
   text = text.trim() || (LL.files.length ? LL.askAbout(LL.files.length) : "");
   if (!text || document.body.classList.contains("busy")) return;
   showChat();
-  const files = LL.takeFiles();
+  const files = LL.takeFiles(), quote = LL.takeQuote(), old = LL.takeEdit(spoken);
   q.value = "";
   grow();
   if (!chat) $("#title").textContent = text.slice(0, 60);
-  LL.begin(text, files);
+  LL.begin(text, files, old, quote);
   const first = !chat;
-  chat = await api().ask("app", chat, text, spoken, files.map((f) => f.path));
+  chat = await api().ask("app", chat, text, spoken, files.map((f) => f.path), !!old?.saved, quote);
   if (first) chats();
 }
 LL.afterDone = chats;
@@ -320,7 +426,7 @@ function showSettings(on) {
   log.classList.toggle("hidden", on);
   $(".composer-wrap").classList.toggle("hidden", on);
   $("#title").textContent = on ? "Settings" : (chat ? $(".chatrow.on .t")?.textContent || "Chat" : "New chat");
-  if (on) { api().settings().then(fill); models(); activity(); }
+  if (on) { api().settings().then(fill); models(); activity(); loadAbout(); }
 }
 const MODE_HELP = {
   auto: "Gaming while a full-screen game runs, Eco on battery or battery saver, Balanced otherwise.",
@@ -340,7 +446,7 @@ function fill(s) {
   $("#hotkey-now").textContent = "Opens the popup from anywhere: " + s.hotkey;
   modelNow = s;
   $("#model-now").textContent = `Now ${s.model}. Bigger models answer better but need more graphics memory.`;
-  for (const seg of document.querySelectorAll("[data-pick]")) for (const b of seg.children) b.setAttribute("aria-pressed", b.value === s[seg.dataset.pick]);
+  for (const seg of document.querySelectorAll("[data-pick]")) for (const b of seg.children) b.setAttribute("aria-pressed", b.value === String(s[seg.dataset.pick]));
   for (const r of document.querySelectorAll("[data-slide]")) if (r !== document.activeElement) { r.value = s[r.dataset.slide]; slideText(r); }
   put("#briefing-pick", s.briefing || "08:00");
   $("#briefing-on").checked = !!s.briefing;
@@ -366,10 +472,33 @@ function fill(s) {
     };
     return row;
   }));
-  $("#services").replaceChildren(...Object.entries(s.services).map(([name, on]) => {
-    const row = el("div", "opt");
-    row.append(el("span", "", name), el("span", "state" + (on ? " good" : ""), on ? "✓ Key saved" : "Not set up"));
-    return row;
+  $("#ask-key").replaceChildren(Object.assign(el("option", "", "Off"), { value: "" }), ...s.ask_keys.map((k) => Object.assign(el("option", "", k), { value: k })));
+  $("#ask-key").value = s.ask_key;
+  $("#ask-key-help").textContent = s.ask_key_error || "Select text in any app and press this: explain, summarize, translate or fix it.";
+  $("#ask-key-help").className = s.ask_key_error ? "warn" : "";
+  $("#my-ideas").classList.toggle("hidden", s.ideas !== "own");
+  put("#my-ideas", s.my_ideas.join("\n"));
+  services(s);
+  const listed = (box, items, remove) => $(box).replaceChildren(...items.map(([text, fixed]) => {
+    const e = el("span", "file", "");
+    e.append(el("span", "name", text));
+    e.title = fixed ? "Set in local_settings.py" : text;
+    if (!fixed) { const x = e.appendChild(el("button", "", "×")); x.title = "Remove"; x.setAttribute("aria-label", "Remove " + text); x.onclick = () => remove(text); }
+    return e;
+  }));
+  for (const k of ["computer_apps", "games"]) listed(`[data-list=${k}]`, s[k].map((x) => [x]), (x) => change(k, s[k].filter((y) => y !== x)));
+  $("#computer-apps-row").classList.toggle("off", !s.computer);
+  listed("#window-list", s.private_windows.map((w) => [w.title, w.fixed]), (x) => {
+    if (confirm(`Let LuckyLook see windows like “${x}” again?`)) save(api().private_window(x, false));
+  });
+  $("#edge-pick").replaceChildren(...Object.entries(s.edges).map(([id, name]) => Object.assign(el("option", "", name), { value: id, selected: id === s.edge })));
+  $("#drives-list").replaceChildren(...s.drives.map((d) => {
+    const e = el("label", "file tick"), box = e.appendChild(el("input"));
+    box.type = "checkbox";
+    box.checked = d.on;
+    box.onchange = () => change("roots", s.drives.filter((o) => (o === d ? box.checked : o.on)).map((o) => o.path));
+    e.append(d.path);
+    return e;
   }));
   $("#mode-pick").value = s.mode;
   $("#mode-help").textContent = (MODE_HELP[s.mode] || "") + (s.mode === "auto" ? " Now: " + s.mode_now[0].toUpperCase() + s.mode_now.slice(1) + "." : "");
@@ -407,8 +536,129 @@ const change = (name, value) => save(api().set(name, value));
 const put = (id, value) => { if ($(id) !== document.activeElement) $(id).value = value; };  // (not over what's being typed)
 const slideText = (r) => (r.nextElementSibling.textContent = r.dataset.slide === "speed" ? (+r.value).toFixed(2) + "×" : (+r.value).toFixed(1) + " s");
 let modelNow = null;
-document.querySelectorAll("[data-set]").forEach((box) => (box.onchange = () => change(box.dataset.set, box.checked)));
-document.querySelectorAll("[data-pick] button").forEach((b) => (b.onclick = () => change(b.parentElement.dataset.pick, b.value)));
+// the services with keys: a form opens under each; what's saved is never shown again
+const SERVICES = [
+  { id: "google", name: "Google", what: "Gmail, Calendar and Drive", url: "https://console.cloud.google.com/apis/credentials",
+    how: "Make a project, turn on the Gmail, Calendar and Drive APIs, add yourself as a test user, then create an OAuth client of type Desktop app. Save its ID and secret here and sign in.",
+    keys: [["GOOGLE_CLIENT_ID", "Client ID"], ["GOOGLE_CLIENT_SECRET", "Client secret"]] },
+  { id: "github", name: "GitHub", what: "Issues, pull requests and repositories", url: "https://github.com/settings/personal-access-tokens/new",
+    how: "Create a fine-grained token with read-only access to the repositories you choose.", keys: [["GITHUB_TOKEN", "Token"]] },
+  { id: "notion", name: "Notion", what: "Pages you share with it", url: "https://www.notion.so/profile/integrations",
+    how: "Create an internal integration with Read content only, then share each page with it (⋯ › Connections).", keys: [["NOTION_TOKEN", "Integration secret"]] },
+  { id: "todoist", name: "Todoist", what: "Today's and overdue tasks", url: "https://app.todoist.com/app/settings/integrations/developer",
+    how: "Copy the API token from Todoist's Settings › Integrations › Developer.", keys: [["TODOIST_TOKEN", "API token"]] },
+  { id: "home", name: "Home Assistant", what: "Lights, switches and thermostats", url: "https://www.home-assistant.io/docs/authentication/",
+    how: "Use your Home Assistant's address, and a long-lived token from your profile › Security.", keys: [["HOME_ASSISTANT_URL", "Address"], ["HOME_ASSISTANT_TOKEN", "Token"]] },
+  { id: "phone", name: "Phone bot", what: "Ask from your phone, in Telegram", url: "https://t.me/BotFather",
+    how: "In Telegram, message @BotFather, send /newbot, and paste the token it gives you. Then open your bot and press Start.", keys: [["PHONE_BOT_TOKEN", "Bot token"]] },
+];
+let openService = "";
+function services(s) {
+  if ($("#services").contains(document.activeElement) && document.activeElement.matches("input")) return;  // (a key is being pasted)
+  const box = $("#services");
+  box.innerHTML = "";
+  for (const v of SERVICES) {
+    const set = v.keys.every(([k]) => s.keys[k]), google = v.id === "google";
+    const row = box.appendChild(el("div", "opt")), t = row.appendChild(el("span")), side = row.appendChild(el("span", "row-btns"));
+    t.append(el("b", "", v.name), el("small", "", v.what));
+    side.append(el("span", "state" + (set && (!google || s.google_signed_in) ? " good" : ""), !set ? "Not set up" : google && !s.google_signed_in ? "Not signed in" : google ? "✓ Signed in" : "✓ Key saved"));
+    if (google && set) side.appendChild(el("button", "btn" + (s.google_signed_in ? "" : " primary"), s.google_signed_in ? "Sign in again" : "Sign in…")).onclick = () => {
+      api().do("google"); LL.toast("Sign in on Google's page in the browser, then come back here."); };
+    const b = side.appendChild(el("button", "btn", openService === v.id ? "Close" : set ? "Change…" : "Set up…"));
+    b.setAttribute("aria-expanded", openService === v.id);
+    b.onclick = () => { openService = openService === v.id ? "" : v.id; services(s); $("#services .form input")?.focus(); };
+    if (openService !== v.id) continue;
+    const form = box.appendChild(el("form", "form")), how = form.appendChild(el("p", "", v.how + " ")), link = how.appendChild(el("a", "", "Open the page"));
+    link.href = "#";
+    link.dataset.url = v.url;
+    for (const [k, label] of v.keys) {
+      const f = form.appendChild(el("label", "", label)).appendChild(el("input", "field"));
+      f.name = k;
+      f.type = k === "HOME_ASSISTANT_URL" ? "text" : "password";
+      f.autocomplete = "off";
+      f.placeholder = s.keys[k] === "here" ? "Saved. Paste a new one to replace it" : s.keys[k] === "file" ? "Set in local_settings.py. Paste one to use instead" : "";
+    }
+    const btns = form.appendChild(el("span", "row-btns"));
+    btns.append(el("button", "btn primary", "Save"));
+    if (v.keys.some(([k]) => s.keys[k] === "here")) {
+      const rm = btns.appendChild(el("button", "btn", "Remove"));
+      rm.type = "button";
+      rm.onclick = async () => {
+        if (!confirm(`Remove the ${v.name} key from this PC?` + (google ? " You'll be signed out too." : ""))) return;
+        openService = "";
+        for (const [k] of v.keys) if (s.keys[k] === "here") await api().set_key(k, "");
+        save(google ? api().google_sign_out() : api().settings());
+      };
+    }
+    form.onsubmit = async (e) => {
+      e.preventDefault();
+      const given = [...form.querySelectorAll("input")].filter((f) => f.value.trim());
+      if (!given.length) return LL.toast("Paste a key first.");
+      try {
+        for (const f of given) await api().set_key(f.name, f.value);
+        openService = "";
+        document.activeElement.blur();
+        LL.toast(`${v.name}: saved on this PC` + (google ? ". Now sign in." : ""));
+      } catch (err) { return LL.toast(String(err.message || err)); }
+      save(api().settings());
+    };
+  }
+}
+$("#check-accounts").onclick = async (e) => {
+  const out = $("#accounts-result");
+  e.target.disabled = true;
+  out.classList.remove("hidden");
+  out.textContent = "Checking…";
+  out.textContent = await api().check_accounts().catch((err) => String(err.message || err));
+  e.target.disabled = false;
+};
+// a box with an Add button: Enter adds too
+function adder(box, add) {
+  const input = box.querySelector("input"), go = () => { const v = input.value.trim(); if (v) { input.value = ""; input.blur(); add(v); } };
+  box.querySelector("button").onclick = go;
+  input.onkeydown = (e) => { if (e.key === "Enter") { e.preventDefault(); go(); } };
+}
+document.querySelectorAll("[data-program]").forEach((i) => adder(i.parentElement, async (v) => { const s = await api().settings(); change(i.dataset.program, [...s[i.dataset.program], v]); }));
+adder($("#window-add"), (v) => save(api().private_window(v, true)));
+$("#ask-key").onchange = (e) => change("ask_key", e.target.value);
+$("#my-ideas").onchange = (e) => { e.target.blur(); change("my_ideas", e.target.value.split("\n")); };
+$("#edge-pick").onchange = (e) => change("edge", e.target.value);
+const about = $("#about");
+const loadAbout = () => { if (about !== document.activeElement && $("#about-save").disabled) api().about().then((t) => (about.value = t)); };
+about.oninput = () => ($("#about-save").disabled = false);
+$("#about-save").onclick = () => api().save_about(about.value).then(() => { $("#about-save").disabled = true; LL.toast("Saved"); }).catch((e) => LL.toast(String(e.message || e)));
+$("#reset").onclick = () => { if (confirm("Put these settings back to how they were at first? LuckyLook restarts. Accounts, private folders and windows, memories and chats stay.")) api().reset_settings(); };
+// ---------- Setup check ----------
+const FIXES = { start_ollama: "Start Ollama", get_model: "Download", get_meaning: "Download", get_voice: "Download", reindex: "Update now" };
+async function setup() {
+  const box = $("#setup"), b = $("#setup-again");
+  b.disabled = true;
+  box.classList.add("off");
+  const rows = await api().setup().catch(() => []);
+  box.replaceChildren(...rows.map((r) => {
+    const row = el("div", "opt"), t = row.appendChild(el("span")), mark = el("i", "check " + (r.ok ? "good" : r.ok === null ? "" : "bad"), r.ok ? "✓" : r.ok === null ? "–" : "!");
+    t.append(el("b", "", r.name), el("small", "", r.text));
+    row.prepend(mark);
+    if (r.fix) row.appendChild(el("button", "btn primary", FIXES[r.fix])).onclick = (e) => fixIt(r.fix, e.target);
+    return row;
+  }));
+  box.classList.remove("off");
+  b.disabled = false;
+}
+async function fixIt(what, button) {
+  button.disabled = true;
+  try {
+    await api().do(what);
+    if (what === "start_ollama") { button.textContent = "Starting…"; setTimeout(setup, 5000); }
+    else LL.toast(what === "reindex" ? "Updating the index in the background" : "A window opened and shows the download. Press Check again when it's done.");
+  } catch (e) { LL.toast(String(e.message || e)); button.disabled = false; }
+}
+$("#setup-again").onclick = setup;
+document.querySelectorAll("[data-set]").forEach((box) => (box.onchange = () => {
+  if (box.dataset.set === "computer" && box.checked && !confirm("Let LuckyLook press buttons and type in other apps?\n\nEach press still asks you first. With no apps listed below, it may use any app except private windows.")) { box.checked = false; return; }
+  change(box.dataset.set, box.checked);
+}));
+document.querySelectorAll("[data-pick] button").forEach((b) => (b.onclick = () => change(b.parentElement.dataset.pick, /^\d+$/.test(b.value) ? +b.value : b.value)));
 document.querySelectorAll("[data-slide]").forEach((r) => { r.oninput = () => slideText(r); r.onchange = () => { r.blur(); change(r.dataset.slide, +r.value); }; });
 async function models() {
   const list = await api().models(), pick = $("#model-pick"), s = modelNow || await api().settings();
@@ -441,6 +691,7 @@ function showTab(name) {
   }
   for (const b of $("#set-nav").children) { const on = b.dataset.go === name; b.classList.toggle("on", on); b.setAttribute("aria-current", on); }
   $("#settings").scrollTop = 0;
+  if (name === "Setup check") setup();
 }
 for (const t of tabs) {
   t.prepend(el("h4", "hidden", t.dataset.tab));
@@ -498,6 +749,7 @@ $("#mem-export").onclick = () => api().export_memories().then((p) => LL.toast("S
 $("#tg-disconnect").onclick = () => {
   if (confirm("Disconnect Telegram? LuckyLook logs out and forgets the login on this PC.")) api().do("disconnect_telegram").then(() => api().settings().then(fill));
 };
+$("#g-start").onclick = (e) => fixIt("start_ollama", e.target);
 window.addEventListener("focus", () => { if (!$("#settings").classList.contains("hidden")) api().settings().then(fill); });
 
 // the title areas move the window: Windows does the dragging itself, so it follows the mouse smoothly
@@ -534,6 +786,8 @@ const level = (p) => (p > 90 ? "var(--red)" : p > 75 ? "var(--orange)" : "var(--
 function glance(s) {
   const m = s.model;
   $("#g-model").textContent = m.name;
+  $("#g-start").classList.toggle("hidden", m.state !== "off");
+  if (m.state !== "off") { $("#g-start").disabled = false; $("#g-start").textContent = "Start Ollama"; }
   $("#g-model-sub").textContent = m.state === "ready" ? `Ready · ${m.vram} GB on the graphics card${m.size > m.vram ? `, ${(m.size - m.vram).toFixed(1)} GB in memory` : ""}` :
     m.state === "asleep" ? "Asleep · wakes up when you ask (a few seconds)" : "Ollama isn't running";
   FX.eco = !!s.battery && !s.battery.charging;
@@ -611,6 +865,6 @@ function today(t) {
 }
 
 document.querySelectorAll(".glance, .set-wrap").forEach((box) => box.querySelectorAll(".card").forEach((c, i) => c.style.setProperty("--n", Math.min(i, 6))));
-window.addEventListener("pywebviewready", () => { fresh(); LL.poll(glance); });
+window.addEventListener("pywebviewready", async () => { LL.ideas = await api().ideas().catch(() => null); fresh(); LL.poll(glance); });
 </script>
 </body></html>

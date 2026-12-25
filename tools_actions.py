@@ -13,6 +13,7 @@ import indexer
 import permissions
 import settings
 import tools_local
+import undo
 
 
 PREVIEW_LINES = 30  # of a file write_file is about to save (or a change, or a command), shown with Allow/Deny
@@ -60,6 +61,7 @@ def move_item(path: str, to: str):
     shutil.move(path, dest)
     if not os.path.exists(dest) or os.path.exists(path):  # checked, not assumed
         return permissions.Failed(f"tried to move it to {dest}, but it isn't there")
+    undo.note("move", f"moved {path} to {dest}", path=os.path.abspath(path), to=os.path.abspath(dest))
     return f"moved to {dest}"
 
 
@@ -69,7 +71,10 @@ def recycle_item(path: str):
         return "doesn't exist"
     if not permissions.CONFIRM(f"send {path} to the Recycle Bin"):
         return permissions.NO
-    return permissions.Failed("couldn't delete it") if to_recycle_bin(path) else "sent to the Recycle Bin"
+    if to_recycle_bin(path):
+        return permissions.Failed("couldn't delete it")
+    undo.note("recycle", f"deleted {path}", path=os.path.abspath(path), deleted=time.time())
+    return "sent to the Recycle Bin"
 
 
 def to_recycle_bin(path):
@@ -96,7 +101,20 @@ def write_file(path: str, text: str):
         return permissions.NO
     if old and to_recycle_bin(path):
         return permissions.Failed("couldn't move the old file to the Recycle Bin, so nothing was written")
+    deleted, made, kept = time.time(), undo.missing(os.path.dirname(path) or "."), {}
+    if made:
+        undo.note("folder", f"created the folder {made[-1]}", path=made[-1], made=made)
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    try:
+        return save_file(path, text, old, kept)
+    finally:  # (also when writing failed halfway: the old file is in the Recycle Bin by now)
+        if old or os.path.exists(path):
+            undo.note("replace" if old else "create", f"{'replaced' if old else 'created'} {path}", path=os.path.abspath(path),
+                      deleted=deleted, stamp=undo.stamp(path), **kept)
+
+
+def save_file(path, text, old, kept):
+    """write_file's own writing. kept: gets where a document's text was kept, and when its old one went to the bin."""
     text = text.replace("\r\n", "\n")  # Windows adds its own \r when writing
     text = text if text.endswith("\n") else text + "\n"
     maker = {".docx": document, ".pdf": document, ".xlsx": spreadsheet, ".pptx": slides}.get(Path(path).suffix.lower())
@@ -104,6 +122,11 @@ def write_file(path: str, text: str):
         out = maker(path, text, old)
         if not isinstance(out, permissions.Failed) and not str(out).startswith("error"):
             import workspace
+            src = workspace.source_of(path)
+            if workspace.keeps_source(path):
+                kept["source"] = os.path.abspath(src)
+                if src.exists() and not to_recycle_bin(str(src)):
+                    kept["source_deleted"] = time.time()
             workspace.keep_source(path, text)  # (in LuckyLook's own folder: the editor edits this Markdown)
         return out
     Path(path).write_text(text, encoding="utf-8")
@@ -300,8 +323,12 @@ def edit_file(path: str, old: str, new: str):
         return permissions.NO
     if to_recycle_bin(path):
         return permissions.Failed("couldn't move the old version to the Recycle Bin, so nothing was changed")
-    with open(path, "w", encoding="utf-8-sig" if bom else "utf-8", newline="\r\n" if b"\r\n" in raw else "\n") as f:
-        f.write(text.replace(old, new))
+    deleted = time.time()
+    try:
+        with open(path, "w", encoding="utf-8-sig" if bom else "utf-8", newline="\r\n" if b"\r\n" in raw else "\n") as f:
+            f.write(text.replace(old, new))
+    finally:
+        undo.note("replace", f"changed {path}", path=os.path.abspath(path), deleted=deleted, stamp=undo.stamp(path))
     if Path(path).read_text(encoding="utf-8-sig").replace("\r\n", "\n") != text.replace(old, new):
         return permissions.Failed(f"changed {path}, but reading it back gave different text")
     return f"changed {path}"
@@ -365,5 +392,9 @@ def create_folder(path: str):
         return f"{path} already exists"
     if not permissions.CONFIRM(f"create the folder {path}"):
         return permissions.NO
+    made = undo.missing(path)
     os.makedirs(path)
-    return f"created {path}" if os.path.isdir(path) else permissions.Failed(f"tried to create {path}, but it isn't there")
+    if not os.path.isdir(path):
+        return permissions.Failed(f"tried to create {path}, but it isn't there")
+    undo.note("folder", f"created the folder {path}", path=os.path.abspath(path), made=made)
+    return f"created {path}"

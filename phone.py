@@ -188,8 +188,8 @@ def start(greet=False):
     if _state["on"]:
         return ""
     if not getattr(settings, "PHONE_BOT_TOKEN", ""):
-        return ("Make a bot first: in Telegram, message @BotFather, send /newbot, then put PHONE_BOT_TOKEN = \"…\" in "
-                "local_settings.py and restart LuckyLook")
+        return ("Make a bot first: in Telegram, message @BotFather, send /newbot, then paste the token it "
+                "gives you in Settings › Accounts › Phone bot")
     try:
         _state["owner"] = owner_id()
         if not _state["owner"]:

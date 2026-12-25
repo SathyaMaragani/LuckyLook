@@ -37,3 +37,5 @@ skill_key*.pem
 private.json
 private.tmp
 pasted/
+private_windows.json
+new-private_windows.json

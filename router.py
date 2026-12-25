@@ -127,6 +127,9 @@ def route(question, history=()):
     if re.fullmatch(r"previous( (song|track|video))?|(last|go back a|back a) (song|track)|play the previous (song|track)", q):
         return "pc_controls", {"media": "previous"}, "Previous."
 
+    if re.fullmatch(r"undo( (that|it|this|your|the|my)?( ?last)?( ?(action|change|thing|move|edit|one))?)?|undo what you( just)? did", q):
+        return "undo", {}, None
+
     m = re.fullmatch(rf"(set )?(a |an )?(timer|alarm) (for )?{NUMBER} ?(minutes?|mins?|hours?|hrs?)|"
                      rf"{NUMBER} ?(minute|min|hour|hr) (timer|alarm)( please)?", q)
     if m:
@@ -195,6 +198,9 @@ def route(question, history=()):
     m = re.fullmatch(r"(search|look) (everywhere|across everything|all my stuff) for (.+)", q)
     if m:
         return "search_everywhere", {"query": m[3]}, None
+    m = re.fullmatch(r"(run|start|do|use) (my |the )?(.+?) skill", q)
+    if m:
+        return "skill", {"action": "run", "name": m[3]}, None
     m = re.fullmatch(r"(start|open|launch|load) (my |the )?(.+?) workspace", q)
     if m:
         return "workspace", {"action": "start", "name": m[3]}, None

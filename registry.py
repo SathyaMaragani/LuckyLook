@@ -23,6 +23,7 @@ import skills
 import tasks
 import workspace
 import tools_web
+import undo
 
 
 FUNCS = {f.__name__: f for f in [tools_local.search_content, tools_local.search_meaning, tools_local.find_files, tools_local.find_folders, tools_local.read_file, tools_local.list_dir, tools_local.system_info,
@@ -30,7 +31,7 @@ FUNCS = {f.__name__: f for f in [tools_local.search_content, tools_local.search_
                                   tools_web.weather, tools_web.web_search, tools_web.read_webpage,
                                   tasks.remind_me, tasks.add_task, tasks.list_tasks, tasks.change_task, desktop.pc_controls, tools_chat.send_message, tools_chat.call, tools_chat.telegram_chats, tools_chat.telegram_read,
                                   tools_chat.telegram_search, tools_chat.telegram_download, tools_actions.open_item, tools_actions.open_app, tools_web.open_website, tools_actions.close_app, tools_actions.move_item, tools_actions.create_folder,
-                                  tools_actions.write_file, tools_actions.edit_file, tools_actions.run_command, tools_actions.recycle_item,
+                                  tools_actions.write_file, tools_actions.edit_file, tools_actions.run_command, tools_actions.recycle_item, undo.undo,
                                   tools_computer.read_window, tools_computer.use_window, connectors.gmail, connectors.calendar,
                                   connectors.drive_files, connectors.github, connectors.notion_search, connectors.connections,
                                   drafts.email_reply_draft, drafts.event_proposal, mcp_client.mcp_call,
@@ -70,11 +71,19 @@ def schema(fn):
     return {"type": "function", "function": {
         "name": fn.__name__, "description": inspect.getdoc(fn),
         "parameters": {"type": "object",
-                       "properties": {p.name: {"type": TYPES[p.annotation]} for p in params},
+                       "properties": {p.name: {"type": TYPES.get(p.annotation, "string")} for p in params},
                        "required": [p.name for p in params if p.default is p.empty]}}}
 
 
-SCHEMAS = [schema(f) for f in FUNCS.values() if OPTIONAL.get(f.__name__, lambda: True)()]
+SCHEMAS = []
+
+
+def refresh():
+    """The tools the model is offered now: an account connected or a switch changed in Settings counts at once."""
+    SCHEMAS[:] = [schema(f) for f in FUNCS.values() if OPTIONAL.get(f.__name__, lambda: True)()]
+
+
+refresh()
 
 
 def typed(fn, args):

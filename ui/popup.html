@@ -39,16 +39,17 @@ const SUGGEST = ["What's eating my disk?", "Play some lofi music", "What was I w
 
 const welcome = () => LL.hero($(".orb img").src, "Ask anything about this PC", "The AI runs here, and your files stay here.", SUGGEST);
 LL.onClear = welcome;
+LL.act = (what) => what === "new" ? api().ask("popup", "", "/new") : api().open_app();
 
 const WHERE = "popup";
 function send(text, spoken = false) {
   text = text.trim() || (LL.files.length ? LL.askAbout(LL.files.length) : "");
   if (!text || document.body.classList.contains("busy")) return;
   q.value = "";
-  if (text.startsWith("/")) return api().ask("popup", "", text, spoken);
-  const files = LL.takeFiles();
-  LL.begin(text, files);
-  api().ask("popup", "", text, spoken, files.map((f) => f.path));
+  if (["/new", "/widget", "/quit"].includes(text)) return api().ask("popup", "", text, spoken);
+  const files = LL.takeFiles(), quote = LL.takeQuote(), old = LL.takeEdit(spoken);
+  LL.begin(text, files, old, quote);
+  api().ask("popup", "", text, spoken, files.map((f) => f.path), !!old?.saved, quote);
 }
 
 q.addEventListener("keydown", (e) => {
@@ -98,6 +99,7 @@ $("#hk-save").onclick = () => api().set_hotkey(combo).catch((err) => LL.toast(St
 $("#hk-cancel").onclick = () => $("#hotkey").classList.add("hidden");
 
 window.addEventListener("pywebviewready", async () => {
+  LL.ideas = await api().ideas().catch(() => null);
   const turns = await api().history();
   for (const t of turns) LL.addTurn(t.q, t.html, t);
   if (!turns.length) welcome();

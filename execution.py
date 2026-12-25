@@ -6,6 +6,11 @@ import os
 import permissions
 import registry
 import settings
+import undo
+
+
+# these note their own changes (undo.py), or change nothing worth undoing; every other act is noted as can't be undone
+UNDOABLE = {"move_item", "recycle_item", "write_file", "edit_file", "create_folder", "undo", "open_item", "open_app", "open_website"}
 
 
 class Result(str):
@@ -63,6 +68,8 @@ def run_tool(name, args):
         out, status = f"error: {e}", "error"
     finally:
         permissions.CONFIRM = real_confirm
+    if status == "allowed" and name not in UNDOABLE:
+        undo.note("other", (asked[0][0] if asked else name.replace("_", " "))[:100])
     if permissions.RISK[name] in ("act", "local") or asked:  # (a browser click asks inside an "online" tool)
         audit.audit(name, status, asked)
     return result(out, status)

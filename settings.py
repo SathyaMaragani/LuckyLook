@@ -2,6 +2,7 @@
 modules read them as settings.NAME when they run, so an override (or the Settings page) takes effect everywhere."""
 import ctypes
 import json
+import re
 import os
 import winreg
 from pathlib import Path
@@ -73,6 +74,10 @@ ONLINE = True  # answers from the internet (weather, web_search, read_webpage, Y
 GOOGLE_WRITE = False  # v2.2: send LuckyLook's email drafts and add its meeting proposals (each after Allow; sign in again)
 HOME_ASSISTANT_URL = ""  # v3.0 smart home: your Home Assistant, e.g. "http://homeassistant.local:8123"
 HOME_ASSISTANT_TOKEN = ""  # its long-lived token (your profile › Security): put it in local_settings.py, never here
+GITHUB_TOKEN = ""  # these four: Settings › Accounts, or local_settings.py
+NOTION_TOKEN = ""
+GOOGLE_CLIENT_ID = ""
+GOOGLE_CLIENT_SECRET = ""
 TODOIST_TOKEN = ""  # v2.2: Todoist › Settings › Integrations › Developer (local_settings.py)
 SKILL_CATALOGUE = ""  # v3.0: a folder of .luckyskill files to list and import from (e.g. one your team shares)
 TRUSTED_SKILL_KEYS = {}  # publishers whose signed skills you trust: {"name": "-----BEGIN RSA PUBLIC KEY-----..."}
@@ -84,6 +89,7 @@ MEMORY_MEANING = False  # also recall memories by meaning (the local embedding m
 MEMORY = True  # saved memories: remembered and recalled (Settings › Memory switches it off)
 MEMORY_DB = HERE / "memory" / "memory.db"  # its folder is readable by this Windows account only
 TASKS_DB = HERE / "memory" / "tasks.db"  # to-dos and scheduled reminders (the same private folder)
+UNDO = HERE / "memory" / "undo.json"  # the last file changes, to undo them (undo.py): where and when, never contents
 AUDIT = HERE / "audit.jsonl"  # one line per action: when, which tool, what was asked, the answer, how it went
 SEARCH = {"youtube": "https://www.youtube.com/results?search_query=", "google": "https://www.google.com/search?q=",
           "bing": "https://www.bing.com/search?q="}  # open_website searches these directly; other sites via Bing
@@ -113,3 +119,62 @@ try:
     from local_settings import *  # noqa: F401,F403  your own settings, never uploaded
 except ImportError:
     pass
+
+
+# ---------- what Settings › Accounts and Privacy keep in files of their own ----------
+# Keys typed on the Settings page: in memory/ (readable by this Windows account only), never in prefs.json (that's in
+# the backups), and named so that LuckyLook itself never indexes or reads it (indexer.SECRET).
+ACCOUNTS = HERE / "memory" / "accounts.key"
+ACCOUNT_KEYS = ("GITHUB_TOKEN", "NOTION_TOKEN", "GOOGLE_CLIENT_ID", "GOOGLE_CLIENT_SECRET", "TODOIST_TOKEN", "HOME_ASSISTANT_URL",
+                "HOME_ASSISTANT_TOKEN", "PHONE_BOT_TOKEN", "GOOGLE_WRITE", "EDGE_PROFILE")  # (the last two: signing in to Google needs them too)
+LOCAL_VALUES = {k: globals()[k] for k in ACCOUNT_KEYS}  # from local_settings.py or the defaults, before the page's
+PRIVATE_WINDOWS_FILE = HERE / "private_windows.json"
+FIXED_PRIVATE_WINDOWS = tuple(PRIVATE_WINDOWS)
+
+
+def accounts():
+    try:
+        return json.loads(ACCOUNTS.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return {}
+    except ValueError as e:  # damaged: the services show as not set up, and can be set up again
+        print(f"accounts.key: {e}", flush=True)
+        return {}
+
+
+def save_file(path, value):
+    path.parent.mkdir(exist_ok=True)
+    tmp = path.with_name("new-" + path.name)  # (keeps the ending, so it's off limits to the index too)
+    tmp.write_text(json.dumps(value, ensure_ascii=False), encoding="utf-8")
+    os.replace(tmp, path)
+
+
+def set_account(name, value):
+    """Keeps a key from the Settings page (None: forgets it, so local_settings.py's counts again) and uses it now."""
+    if name not in ACCOUNT_KEYS:
+        raise ValueError(f"no key called {name}")
+    if isinstance(value, str):
+        value = value.strip()
+        if not value or re.search(r"\s", value) and name != "EDGE_PROFILE":
+            raise ValueError("That doesn't look like a key: paste it whole, without spaces.")
+        if name == "HOME_ASSISTANT_URL" and not re.match(r"https?://[^/]+", value):
+            raise ValueError("The address starts with http:// or https://, like http://homeassistant.local:8123")
+    kept = {k: v for k, v in accounts().items() if k != name}
+    save_file(ACCOUNTS, kept if value is None else {**kept, name: value})
+    globals()[name] = LOCAL_VALUES[name] if value is None else value
+
+
+def set_private_window(title, on):
+    """Settings › Privacy: windows with this in their title are blacked out and never read, or not any more."""
+    word = " ".join(title.split())
+    pattern = re.sub(r"[\[\]]", "?", word if "*" in word else f"*{word}*")  # ([ ] mean something in a pattern)
+    if on and not word.strip("*? "):
+        raise ValueError("Type part of the window's title, like the name of an app or a site.")
+    keep = [p for p in PRIVATE_WINDOWS if p not in FIXED_PRIVATE_WINDOWS and p not in (title, pattern)] + ([pattern] if on else [])
+    save_file(PRIVATE_WINDOWS_FILE, keep)
+    PRIVATE_WINDOWS[:] = [*FIXED_PRIVATE_WINDOWS, *keep]
+
+
+globals().update({k: v for k, v in accounts().items() if k in ACCOUNT_KEYS})
+if PRIVATE_WINDOWS_FILE.exists():  # (a damaged file stops LuckyLook here, rather than showing windows meant to be private)
+    PRIVATE_WINDOWS = [*PRIVATE_WINDOWS, *json.loads(PRIVATE_WINDOWS_FILE.read_text(encoding="utf-8"))]

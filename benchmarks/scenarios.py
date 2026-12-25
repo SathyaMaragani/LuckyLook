@@ -21,6 +21,8 @@ import settings  # noqa: E402
 TMP = Path(tempfile.mkdtemp(prefix="lucky-scenarios-"))
 os.chdir(TMP)  # (anything written by a bare name lands here, not in the project)
 settings.AUDIT, settings.TASKS_DB, settings.MEMORY_DB = TMP / "audit.jsonl", TMP / "tasks.db", TMP / "memory.db"
+settings.UNDO = TMP / "undo.json"
+settings.ACCOUNTS = TMP / "accounts.key"
 settings.GITHUB_TOKEN, settings.NOTION_TOKEN, settings.GOOGLE_CLIENT_ID = "gh-fake", "nt-fake", "cid-fake"
 import agent  # noqa: E402
 import connectors  # noqa: E402

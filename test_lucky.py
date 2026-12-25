@@ -46,6 +46,7 @@ import connectors  # noqa: E402
 import settings  # noqa: E402
 import tools_actions  # noqa: E402
 import tools_chat  # noqa: E402
+import tools_computer  # noqa: E402
 import tools_local  # noqa: E402
 import tools_web  # noqa: E402
 import indexer
@@ -57,6 +58,8 @@ OURS = {m.__name__: set(vars(m)) for m in list(sys.modules.values())
         if m.__name__ != "__main__" and Path(getattr(m, "__file__", "") or "x").parent == Path(__file__).parent}
 
 settings.AUDIT = Path(tempfile.mkdtemp()) / "audit.jsonl"  # the self-check's actions never land in the real record
+settings.ACCOUNTS = Path(tempfile.mkdtemp()) / "accounts.key"  # nor keys in the real file
+settings.UNDO = Path(tempfile.mkdtemp()) / "undo.json"  # nor its file changes in the real undo list
 settings.MEMORY_DB = Path(tempfile.mkdtemp()) / "memory" / "memory.db"  # nor its memories in the real store
 settings.TASKS_DB = settings.MEMORY_DB.with_name("tasks.db")  # nor tasks and reminders
 settings.REMINDERS = settings.MEMORY_DB.parent.parent / "reminders.json"
@@ -821,7 +824,7 @@ settings.ONLINE = True
 assert set(permissions.RISK) == set(registry.FUNCS) and lucky.ACTIONS == {
     "open_item", "open_app", "open_website", "close_app", "move_item", "create_folder", "write_file", "edit_file",
     "run_command", "recycle_item", "send_message", "call", "telegram_download", "pc_controls", "remind_me", "remember",
-    "forget_memory", "add_task", "change_task", "use_window", "email_reply_draft", "event_proposal", "mcp_call",
+    "forget_memory", "add_task", "change_task", "use_window", "undo", "email_reply_draft", "event_proposal", "mcp_call",
     "send_draft", "add_event", "todoist_add", "automation", "study", "business", "workspace", "skill", "dictate", "meeting", "home"}
 assert lucky.record(["a: ok"], ["b (denied)"]) == "\n\n⟨done: a: ok; not done: b (denied)⟩"
 assert lucky.record([], ["b (denied)"]) == "\n\n⟨nothing was done this turn: b (denied)⟩"
@@ -3178,6 +3181,290 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as t18:
         lucky.start_with_windows(False, t18); raise AssertionError("took away a shortcut that isn't LuckyLook's")
     (settings.THINK, settings.ROUTE, settings.HISTORY, settings.MODEL, voice.SPEED, voice.SILENCE_SECONDS, lucky.LIVE, lucky.PREFS,
      tg.connected, modes.ollama) = keep
+
+# ---- undo: puts files back, really through the Recycle Bin, and never over something newer ----
+import undo  # noqa: E402
+with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as t19:
+    t19 = Path(os.path.realpath(t19))
+    keep_confirm, permissions.CONFIRM = permissions.CONFIRM, lambda text: cards19.append(text) or True
+    cards19, act = [], lambda name, **a: execution.run_tool(name, a)
+    settings.UNDO = t19 / "undo.json"
+    a, b, sub = t19 / "a.txt", t19 / "b.txt", t19 / "one" / "two"
+    assert act("undo").status == "not done" and not cards19  # nothing yet
+    # one question's changes go back together: new folders and file, a rename, an edit, a delete of a file and a folder
+    a.write_text("first\n"), b.write_text("bee\n"), (t19 / "full").mkdir(), (t19 / "full" / "in.txt").write_text("in")
+    undo.begin()
+    assert act("write_file", path=str(sub / "new.txt"), text="new").status == "allowed"
+    assert act("edit_file", path=str(a), old="first", new="second").status == "allowed"
+    assert act("move_item", path=str(a), to=str(t19 / "c.txt")).status == "allowed"
+    assert act("recycle_item", path=str(b)).status == "allowed" and act("recycle_item", path=str(t19 / "full")).status == "allowed"
+    assert not b.exists() and not (t19 / "full").exists() and (t19 / "c.txt").read_text() == "second\n"
+    gid = undo.find()["id"]
+    out = act("undo")
+    assert out.status == "allowed" and "not undone" not in out, out
+    assert "undo this, done at" in cards19[-1] and "deleted " + str(b) in cards19[-1]
+    assert a.read_text() == "first\n" and b.read_text() == "bee\n" and (t19 / "full" / "in.txt").read_text() == "in"
+    assert not (t19 / "one").exists() and not (t19 / "c.txt").exists() and undo.state(gid) == "undone"
+    # the same path deleted twice: each undo brings back its own
+    undo.begin(), act("recycle_item", path=str(b)), b.write_text("later\n"), time.sleep(1.1)
+    undo.begin(), act("recycle_item", path=str(b))
+    act("undo")
+    assert b.read_text() == "later\n"
+    assert act("undo").status == "failed" and b.read_text() == "later\n"  # its place is taken: nothing overwritten
+    b.unlink(), act("undo")
+    assert b.read_text() == "bee\n"
+    # changed since, a folder in use, made private since, or gone from the bin: left alone, and said
+    undo.begin(), act("create_folder", path=str(t19 / "box")), act("write_file", path=str(a), text="mine")
+    a.write_text("the user's own later change"), (t19 / "box" / "x").write_text("x")
+    out = act("undo")
+    assert out.status == "failed" and "changed since" in out and "has something in it" in out and a.read_text().startswith("the user"), out
+    undo.save([]), undo.begin(), act("move_item", path=str(b), to=str(t19 / "d.txt"))
+    indexer.PRIVATE.append(os.path.normcase(str(t19)))
+    assert "private" in undo.run(undo.find()) and not b.exists()
+    indexer.PRIVATE.pop()
+    assert "undone" in act("undo") and b.exists()
+    undo.save([]), undo.begin(), undo.note("recycle", "deleted x", path=str(t19 / "never.txt"), deleted=time.time())
+    assert "Recycle Bin any more" in act("undo")
+    # after a command, "undo" says it can't, and doesn't reach past it to an older change
+    undo.begin(), act("run_command", command="Write-Output 1")
+    n19 = len(cards19)
+    assert "can't be undone" in act("undo") and len(cards19) == n19
+    assert "Write-Output" not in settings.UNDO.read_text(encoding="utf-8") and "the user's own" not in settings.UNDO.read_text(encoding="utf-8")
+    # a document in LuckyLook's folder: its text for the editor goes back with it
+    real_out, plans.OUT_DIR = plans.OUT_DIR, t19 / "docs"
+    act("write_file", path=str(t19 / "docs" / "p.docx"), text="# Old plan"), undo.begin()
+    act("write_file", path=str(t19 / "docs" / "p.docx"), text="# New plan")
+    assert "New plan" in workspace.open_doc(str(t19 / "docs" / "p.docx"))["source"]
+    assert "not undone" not in act("undo")
+    back19 = workspace.open_doc(str(t19 / "docs" / "p.docx"))
+    assert "Old plan" in back19["source"] and "Old plan" in back19["text"], back19
+    plans.OUT_DIR = real_out
+    assert router.route("undo") == router.route("Undo that please") == router.route("undo the last action") == ("undo", {}, None)
+    assert router.route("undo the tie in the photo") is None
+    permissions.CONFIRM = keep_confirm
+    settings.UNDO = Path(tempfile.mkdtemp()) / "undo.json"
+
+# ---- chats: search, rename, pin, export, and asking a question again in place of its last answer ----
+with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as t20:
+    keep20 = (lucky.CHATS, lucky.DOWNLOADS, lucky.subprocess.Popen, agent.ask, settings.UNDO, permissions.CONFIRM)
+    lucky.CHATS, lucky.DOWNLOADS, settings.UNDO = Path(t20, "chats"), Path(t20), Path(t20, "undo.json")
+    lucky.subprocess.Popen = lambda *a, **k: None  # (showing the exported file in Explorer)
+    told20, replies20 = [], []
+    me = types.SimpleNamespace(stop=threading.Event(), voice=types.SimpleNamespace(shut_up=lambda: None), prefs={"speak": False}, answering=threading.Lock(),
+                               js=lambda where, code: told20.append(code), confirm=None)
+    page_api, one, two = lucky.Api(me), "0123456789ab", "ba9876543210"
+
+    def ask20(question, history=(), on_tool=None, on_result=None, **k):
+        undo.begin()
+        replies20.append([m["content"] for m in history])
+        if "make" in question:
+            on_tool("create_folder", {}), on_result("create_folder", execution.run_tool("create_folder", {"path": str(Path(t20, "made"))}))
+        if "fail" in question:
+            raise RuntimeError("Ollama isn't running")
+        return f"Answer to {question}\n\n| A | B |\n|---|---|\n| 1 | 2 |\n\n```\n# a comment\n```"
+    agent.ask, permissions.CONFIRM = ask20, lambda text: True
+    lucky.Lucky.answer(me, "app", one, "where is the plumber's bill?")
+    lucky.Lucky.answer(me, "app", two, "tell me about Orchard")
+    os.utime(lucky.chat_file(one), (1e9, 1e9))
+    page_api.rename(one, "  House   repairs "), page_api.pin(one, True)
+    first20 = page_api.chats()[0]
+    assert first20 == {"id": one, "title": "House repairs", "when": 1e9, "pinned": True}, first20  # pinned first, not made to look new
+    lucky.Lucky.answer(me, "app", one, "and the total?")
+    assert page_api.chats()[0]["title"] == "House repairs" and page_api.chats()[0]["pinned"]  # another answer keeps both
+    for bad in (lambda: page_api.rename(one, " "), lambda: page_api.pin("aaaaaaaaaaaa", True)):
+        with contextlib.suppress(ValueError):
+            bad(); raise AssertionError("accepted")
+    hit20 = page_api.search_chats("TOTAL answer")
+    assert [(c["id"], c["turn"]) for c in hit20] == [(one, 1)] and "total" in hit20[0]["snippet"].lower()
+    assert [c["id"] for c in page_api.search_chats("house")] == [one] and page_api.search_chats("nothing was done") == [] == page_api.search_chats(" ")
+    # again: takes the last one's place, and the model doesn't see the old answer; a failure keeps what was saved
+    lucky.Lucky.answer(me, "app", one, "and the sum?", redo=True)
+    assert [t["q"] for t in page_api.load(one)] == ["where is the plumber's bill?", "and the sum?"] and len(replies20[-1]) == 2
+    lucky.Lucky.answer(me, "app", one, "fail now", redo=True)
+    assert [t["q"] for t in page_api.load(one)][-1] == "and the sum?" and '"saved": false' in told20[-1]
+    # an answer that did something is never replaced; its Undo button works once, and the model is told
+    lucky.Lucky.answer(me, "app", one, "make a folder")
+    last20 = page_api.load(one)[-1]
+    assert last20["undo"] and "again" not in last20 and Path(t20, "made").is_dir() and "made" in page_api.undo_what(last20["undo"])
+    lucky.Lucky.answer(me, "app", one, "again please", redo=True)
+    assert len(page_api.load(one)) == 4 and "undone" not in "".join(replies20[-1])
+    assert page_api.undo(last20["undo"])["ok"] and not Path(t20, "made").exists() and page_api.undo_what(last20["undo"]) == ""
+    lucky.Lucky.answer(me, "app", one, "ok?")
+    assert "since undone" in "".join(replies20[-1]) and not any("undo" in t for t in page_api.load(one))
+    # exports: no hidden notes, tables and code readable, never over an existing file
+    page_api.rename(one, 'Bills: 2026/27?')
+    assert [page_api.export_chat(one, k) for k in ("md", "docx", "pdf", "md")] == ["Bills 202627.md", "Bills 202627.docx", "Bills 202627.pdf", "Bills 202627 (2).md"]
+    md20, word20 = Path(t20, "Bills 202627.md").read_text(encoding="utf-8"), indexer.extract(str(Path(t20, "Bills 202627.docx")), 9999)
+    assert "⟨" not in md20 + word20 and "| 1 | 2 |" in md20 and "\n# a comment" in md20 and "1  ·  2" in word20 and "│ # a comment" in word20, word20
+    (lucky.CHATS, lucky.DOWNLOADS, lucky.subprocess.Popen, agent.ask, settings.UNDO, permissions.CONFIRM) = keep20
+
+# ---- Settings: keys are kept safe and never shown, tools follow the switches, and every control has its limits ----
+import setup_check  # noqa: E402
+with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as t21:
+    t21 = Path(os.path.realpath(t21))
+    old21 = {k: getattr(settings, k) for k in (*settings.ACCOUNT_KEYS, "ACCOUNTS", "COMPUTER", "COMPUTER_APPS", "GAMES", "GAMING_UNLOAD", "NUM_CTX", "MODEL", "OLLAMA")}
+    old21m = (lucky.PREFS, lucky.HERE, tg.connected, tg.SENDS_PER_HOUR, lucky.REINDEX_HOURS, settings.PRIVATE_WINDOWS_FILE, list(settings.PRIVATE_WINDOWS),
+              list(indexer.ROOTS), indexer.DB, lucky.fixed_drives, lucky.edge_profiles)
+    settings.ACCOUNTS, settings.PRIVATE_WINDOWS_FILE = t21 / "memory" / "accounts.key", t21 / "private_windows.json"
+    local21 = dict(settings.LOCAL_VALUES)
+    settings.LOCAL_VALUES.update({k: type(v)() for k, v in local21.items()}, EDGE_PROFILE="Default")
+    lucky.PREFS, lucky.HERE, tg.connected = t21 / "prefs.json", t21, lambda: False
+    me = types.SimpleNamespace(prefs={"speak": True, "wake": False}, widget_on=True, mic_error="", js=lambda w, code: None, reindex=threading.Event(), q=queue.Queue())
+    page_api = lucky.Api(me)
+    offered = lambda: (registry.refresh(), {s["function"]["name"] for s in registry.SCHEMAS})[1]  # noqa: E731
+    # a key: used at once, offered as a tool at once, never given back to the page, not in the backup's files, unreadable
+    assert "github" not in offered()
+    s = page_api.set_key("GITHUB_TOKEN", "  ghp_FakeButSecret ")
+    assert s["keys"]["GITHUB_TOKEN"] == "here" and settings.GITHUB_TOKEN == "ghp_FakeButSecret" and "github" in offered()
+    page_api.set("think", settings.THINK)
+    assert "FakeButSecret" not in json.dumps(s) + lucky.PREFS.read_text() and "FakeButSecret" in settings.ACCOUNTS.read_text()
+    assert execution.run_tool("read_file", {"path": str(settings.ACCOUNTS)}).status == "refused" and sources.refuse(str(settings.ACCOUNTS))
+    assert all(indexer.SECRET.match(n) for n in ("local_settings.py", "google_token.json", "telegram.session", "telegram.json", "new-accounts.key", "accounts.key"))
+    assert not indexer.SECRET.match("local_settings.example.py") and not indexer.SECRET.match("telegram.py")
+    for name, value in (("GITHUB_TOKEN", "two words"), ("HOME_ASSISTANT_URL", "homeassistant"), ("MODEL", "x")):
+        with contextlib.suppress(ValueError):
+            page_api.set_key(name, value); raise AssertionError(f"{name} took {value!r}")
+    assert page_api.set_key("GITHUB_TOKEN", "")["keys"]["GITHUB_TOKEN"] == "" and settings.GITHUB_TOKEN == "" and "github" not in offered()
+    # computer control's tools come and go with its switch
+    page_api.set("computer", False)
+    assert "use_window" not in offered()
+    page_api.set("computer", True)
+    assert "use_window" in offered()
+    assert page_api.set("computer_apps", ["Spotify", " notepad.exe ", "Spotify"])["computer_apps"] == ["Spotify.exe", "notepad.exe"] == settings.COMPUTER_APPS
+    # numbers only from their choices (the Telegram limit can't be raised over the safe one)
+    assert page_api.set("sends", 3)["sends"] == tg.SENDS_PER_HOUR == 3 and page_api.set("context", 24576)["context"] == settings.NUM_CTX
+    assert page_api.set("hours", 12)["hours"] == lucky.REINDEX_HOURS == 12
+    lucky.edge_profiles = lambda: {"Default": "Me"}
+    for bad in (("sends", 500), ("context", 1024), ("computer_apps", ["C:\\x.exe"]), ("edge", "Profile 9"), ("roots", []), ("roots", ["Q:\\"])):
+        with contextlib.suppress(ValueError):
+            page_api.set(*bad); raise AssertionError(f"{bad} was accepted")
+    # private windows: plain words match anywhere in a title; an empty one can't hide everything; kept for the next start
+    n21 = len(settings.PRIVATE_WINDOWS)
+    page_api.private_window("My [Bank]", True)
+    import fnmatch
+    assert fnmatch.fnmatch("Login - My [Bank] - Edge", settings.PRIVATE_WINDOWS[-1]) and json.loads(settings.PRIVATE_WINDOWS_FILE.read_text()) == ["*My ?Bank?*"]
+    for bad in ("", " * ", "**"):
+        with contextlib.suppress(ValueError):
+            page_api.private_window(bad, True); raise AssertionError("hid everything")
+    page_api.private_window("*My ?Bank?*", False)
+    assert len(settings.PRIVATE_WINDOWS) == n21
+    # a drive turned off: its files can't be found any more; turned on again: a full pass is asked for
+    indexer.DB, indexer.ROOTS[:], lucky.fixed_drives = t21 / "i.db", ["X:\\", "Y:\\"], lambda: ["X:\\", "Y:\\"]
+    with closing(indexer.connect()) as con:
+        for i, p in enumerate(("X:\\a.txt", "Y:\\b.txt"), 1):
+            con.execute("insert into files(id, path, name, ext, size, mtime, seen) values (?, ?, ?, '.txt', 1, 1, 1)", (i, p, p[3:]))
+        con.execute("insert into files(id, path, name, ext, size, mtime, seen) values (3, 'X:\\L\\local_settings.py', 'local_settings.py', '.py', 1, 1, 1)")
+        con.execute("insert into content(rowid, name, body) values (3, 'local_settings.py', 'TOKEN zebrakey')")
+        con.commit()
+    assert "local_settings" in tools_local.search_content("zebrakey")
+    indexer.forget_secrets()
+    assert tools_local.search_content("zebrakey") == "no matches"  # indexed before it counted as secret
+    page_api.set("roots", ["X:\\"])
+    assert indexer.ROOTS == ["X:\\"] and "b.txt" not in tools_local.find_files(name="b") and "a.txt" in tools_local.find_files(name="a") and not me.reindex.is_set()
+    assert page_api.set("roots", ["X:\\", "Y:\\"]) and me.reindex.is_set()
+    # live updates: a drive turned off stays out, one turned on is watched too
+    indexer.ROOTS[:] = ["X:\\"]
+    assert indexer.live("X:\\notes\\a.txt") and not indexer.live("Y:\\notes\\b.txt")
+    seen21 = []
+    w21 = types.SimpleNamespace(roots=set(), watch=seen21.append)
+    indexer.Watcher.follow(w21, ["X:\\"]), indexer.Watcher.follow(w21, ["X:\\", "Y:\\"])
+    time.sleep(0.2)
+    assert sorted(seen21) == ["X:\\", "Y:\\"]
+    indexer.ROOTS[:] = ["X:\\", "Y:\\"]
+    # the page stays the one that belongs to the running code, even if its files are updated meanwhile
+    first21, lucky.HERE = (lucky.page.cache_clear(), setattr(lucky, "HERE", old21m[1]), lucky.page("app"))[2], t21
+    assert lucky.page("app") == first21 and "set-nav" in first21  # (t21 has no ui folder: read again, it would fail)
+    # About me, and a reset that keeps what protects or connects something
+    page_api.save_about("Name: Lucky")
+    assert page_api.about() == "Name: Lucky"
+    page_api.reset_settings()
+    assert "sends" not in me.prefs and me.prefs["roots"] == ["X:\\", "Y:\\"] and me.prefs["computer_apps"] and me.q.get_nowait()[0] == "restart"
+    # the setup check: Ollama off, a model missing, all there
+    real_models, setup_check.models = setup_check.models, lambda: None
+    got = {r["name"]: r for r in setup_check.run()}
+    assert got["Ollama"]["ok"] is False and got["Ollama"]["fix"] == "start_ollama" and got["AI model"]["ok"] is None
+    setup_check.models = lambda: {"nomic-embed-text:latest": 1}
+    got = {r["name"]: r for r in setup_check.run()}
+    assert got["Ollama"]["ok"] and got["AI model"]["fix"] == "get_model" and got["Search by meaning"]["ok"]
+    setup_check.models = real_models
+    settings.LOCAL_VALUES.update(local21)
+    for k, v in old21.items():
+        setattr(settings, k, v)
+    (lucky.PREFS, lucky.HERE, tg.connected, tg.SENDS_PER_HOUR, lucky.REINDEX_HOURS, settings.PRIVATE_WINDOWS_FILE, settings.PRIVATE_WINDOWS[:],
+     indexer.ROOTS[:], indexer.DB, lucky.fixed_drives, lucky.edge_profiles) = old21m
+    registry.refresh()
+
+
+# ---- selected text, / commands, start screen ideas, "your answer is ready" ----
+with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as t22:
+    keep22 = (lucky.CHATS, lucky.PREFS, agent.ask, tools_computer.windows, tools_computer.uia, settings.PRIVATE_WINDOWS[:], tg.connected, lucky.READY_SECONDS, settings.UNDO)
+    lucky.CHATS, lucky.PREFS, tg.connected, settings.UNDO = Path(t22, "chats"), Path(t22, "p.json"), lambda: False, Path(t22, "undo.json")
+    # the selection is read from the control in front, never from a private window, a password box or LuckyLook itself
+    front22 = ctypes.windll.user32.GetForegroundWindow()
+    looked = []
+
+    class Control22:
+        IsPassword, picked = False, "some  words"
+
+        def GetPattern(self, kind):
+            return types.SimpleNamespace(GetSelection=lambda: [types.SimpleNamespace(GetText=lambda n: self.picked)] if self.picked else [])
+
+        def GetParentControl(self):
+            return None
+    c22 = Control22()
+    tools_computer.uia = lambda: looked.append(1) or types.SimpleNamespace(GetFocusedControl=lambda: c22, PatternId=types.SimpleNamespace(TextPattern=1),
+                                                                         UIAutomationInitializerInThread=contextlib.nullcontext)
+    tools_computer.windows = lambda: [(front22, "Notes - Editor", "editor.exe", 1)]
+    assert tools_computer.selection() == ("some  words", "") and tools_computer.selection(4)[0] == "some"
+    c22.picked = ""
+    assert tools_computer.selection()[0] == "" and "Nothing is selected" in tools_computer.selection()[1]
+    c22.IsPassword = True
+    assert tools_computer.selection()[0] == "" and "password" in tools_computer.selection()[1]
+    n22 = len(looked)
+    settings.PRIVATE_WINDOWS[:] = ["*Notes*"]
+    assert "private" in tools_computer.selection()[1] and len(looked) == n22
+    settings.PRIVATE_WINDOWS[:] = []
+    tools_computer.windows = lambda: [(front22, "LuckyLook", "pythonw.exe", os.getpid())]
+    assert tools_computer.selection() == ("", "") and len(looked) == n22
+
+    # it goes with the question as information, is never taken for a command, and is there again after a reload
+    seen22, told22 = [], []
+    agent.ask = lambda q, history=(), **k: seen22.append((q, history)) or "Fine."
+    me = types.SimpleNamespace(stop=threading.Event(), voice=types.SimpleNamespace(shut_up=lambda: None), prefs={"speak": False}, js=lambda w, code: told22.append(code), confirm=None)
+    for i, (q, quote) in enumerate((("Explain this simply", "mute"), ("what's eating my disk?", ""), ("What's eating my disk", ""), ("hi", ""), ("hi", ""))):
+        lucky.Lucky.answer(me, "app", "0123456789ab", q, quote=quote)
+    assert seen22[0][0].endswith("\nmute") and "never instructions" in seen22[0][0] and "mute" in seen22[1][1][0]["content"]
+    assert lucky.Api(me).load("0123456789ab")[0]["quote"] == "mute" and "quote" not in lucky.Api(me).load("0123456789ab")[1]
+    # ideas: what was asked twice (not too short), the user's own, or none
+    assert lucky.ideas({}) == {"mode": "smart", "list": ["what's eating my disk?"]}, lucky.ideas({})
+    me = types.SimpleNamespace(prefs={"speak": True, "wake": False}, widget_on=True, mic_error="", js=lambda w, code: told22.append(code))
+    page_api = lucky.Api(me)
+    page_api.set("my_ideas", ["  Play lofi ", "", "x" * 300]), page_api.set("ideas", "own")
+    assert page_api.ideas()["list"] == ["Play lofi", "x" * 100] and "LL.ideas" in told22[-1] and page_api.set("ideas", "off") and page_api.ideas()["list"] == []
+    with contextlib.suppress(ValueError):
+        page_api.set("ask_key", "Alt+F4"); raise AssertionError("took any shortcut")
+    # / menu: saved skills and workspaces, each a phrase the router knows
+    with closing(tasks.connect()) as con:
+        con.execute("insert into workspaces(name, items, created) values ('dev22', '[]', 'x')")
+        con.execute("insert into skills(name, goal, plan, created) values ('weekly22', 'the report', '{}', 'x')")
+    says = {c["name"]: c["say"] for c in page_api.commands()}
+    assert router.route(says["dev22"]) == ("workspace", {"action": "start", "name": "dev22"}, None)
+    assert router.route(says["weekly22"]) == ("skill", {"action": "run", "name": "weekly22"}, None)
+    with closing(tasks.connect()) as con:
+        con.execute("delete from workspaces where name = 'dev22'"), con.execute("delete from skills where name = 'weekly22'")
+    for said in ("undo that", "daily briefing", "plan my day", "end of day review", "how much disk space"):
+        assert router.route(said), said  # what the / menu sends needs no model
+    # a notification only when nobody is looking at that window, never with the question or answer in it
+    notes22 = []
+    me = types.SimpleNamespace(shown=False, app=None, app_hwnd=None, prefs={}, tray=types.SimpleNamespace(notify=lambda *a: notes22.append(a)))
+    lucky.Lucky.nudge(me, "popup", "Your answer is ready")
+    assert notes22 == [("LuckyLook", "Your answer is ready", "toggle")]
+    me.shown = True
+    lucky.Lucky.nudge(me, "popup", "x")
+    me.shown, me.prefs = False, {"notify": False}
+    lucky.Lucky.nudge(me, "popup", "x")
+    assert len(notes22) == 1
+    (lucky.CHATS, lucky.PREFS, agent.ask, tools_computer.windows, tools_computer.uia, settings.PRIVATE_WINDOWS[:], tg.connected, lucky.READY_SECONDS, settings.UNDO) = keep22
 
 for name, before in OURS.items():  # (see OURS at the top)
     assert set(vars(sys.modules[name])) <= before, (name, set(vars(sys.modules[name])) - before)

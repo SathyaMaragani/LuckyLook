@@ -22,6 +22,7 @@ import router
 import tool_select
 import registry
 import settings
+import undo
 
 
 SPOKEN = """
@@ -129,6 +130,8 @@ def ask(question, history=(), on_text=lambda s: print(s, end="", flush=True), on
     on_confirm(text) -> bool is asked before any action (open, move, delete). on_result(name, output) follows each
     tool. stop: a threading.Event; once set, ask raises Stopped (Ollama stops when the stream is dropped)."""
     permissions.CONFIRM = on_confirm
+    registry.refresh()
+    undo.begin()  # what this question changes is undone together
     if CONTEXT_Q.fullmatch(question):  # (answered from the record, which this question doesn't replace)
         said = context_text()
         on_text(said)

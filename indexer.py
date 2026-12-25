@@ -77,7 +77,8 @@ EMBED_MODEL = "nomic-embed-text"
 MEANING_EXT = {".pdf", ".docx", ".md", ".markdown", ".txt", ".rst", ".pptx", ".odt", ".odp", ".epub", ".rtf", ".doc",
                ".ppt", *IMAGE_EXT}
 OLLAMA_EMBED = "http://127.0.0.1:11434/api/embed"  # (127.0.0.1, not localhost: see settings.OLLAMA)
-SECRET = re.compile(r"^(\.env.*|id_rsa.*|id_ed25519.*|.*\.(pem|key|pfx|p12|kdbx|ppk))$", re.I)
+SECRET = re.compile(r"^(\.env.*|id_rsa.*|id_ed25519.*|.*\.(pem|key|pfx|p12|kdbx|ppk)|local_settings\.py|google_token\.json|"
+                    r"telegram\.(json|session.*|tmp))$", re.I)  # (the last ones: LuckyLook's own sign-ins)
 
 LINK_TAGS = {0xA0000003, 0xA000000C}  # junction, symlink: skip to avoid loops
 CLOUD_ATTRS = 0x1000 | 0x40000 | 0x400000  # offline / OneDrive placeholders: reading would download them
@@ -165,8 +166,21 @@ def set_private(path, on):
         forget(p)
 
 
+def forget_secrets():
+    """Takes out the text of files that count as secret now but were indexed before they did."""
+    with exclusive():
+        con = connect()
+        ids = [i for i, n in con.execute("select id, name from files where name in ('local_settings.py', 'google_token.json', "
+                                         "'telegram.json', 'telegram.tmp')") if SECRET.match(n)]
+        for table, col in (("content", "rowid"), ("vectors", "id")):
+            con.executemany(f"delete from {table} where {col} = ?", [(i,) for i in ids])
+        con.commit()
+        con.close()
+
+
 def forget(folder):
-    """Takes a folder and everything under it out of the index."""
+    """Takes a folder (or a whole drive) and everything under it out of the index."""
+    folder = folder.rstrip("\\")
     with exclusive():
         con = connect()
         where = "lower(path) = ? or substr(lower(path), 1, ?) = ?"
@@ -373,6 +387,8 @@ def live(path):
         return False
     if any(low == p or low.startswith(p + "\\") for p in (*PRUNE_PATHS, *PRIVATE)):
         return False
+    if not low.startswith(tuple(r.lower() for r in ROOTS)):  # a drive turned off in Settings
+        return False
     return not any(part in PRUNE or part in NAMES_ONLY for part in low.split("\\")[1:])
 
 
@@ -506,8 +522,13 @@ class Watcher:
 
     def __init__(self, roots):
         self.lock = threading.Lock()
-        self.paths, self.dropped = set(), False
-        for root in roots:
+        self.paths, self.dropped, self.roots = set(), False, set()
+        self.follow(roots)
+
+    def follow(self, roots):
+        """Watches these too, if it doesn't yet."""
+        for root in set(roots) - self.roots:
+            self.roots.add(root)
             threading.Thread(target=self.watch, args=(root,), daemon=True).start()
 
     def watch(self, root):

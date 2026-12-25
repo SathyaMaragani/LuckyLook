@@ -5,8 +5,11 @@ Run:  pythonw lucky.py          (no console window; errors go to lucky.log)
       pythonw lucky.py --app    (opens the app window; starts LuckyLook first if it isn't running)
 """
 import base64
+import collections
+import contextlib
 import datetime
 import ctypes
+import functools
 import html
 import json
 import os
@@ -60,12 +63,14 @@ os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
 import webview  # noqa: E402
 
 import agent  # noqa: E402
+import audit  # noqa: E402
 import automations  # noqa: E402
 import backup  # noqa: E402
 import browser  # noqa: E402
 import connectors  # noqa: E402
 import workspace  # noqa: E402
 import events  # noqa: E402
+import execution  # noqa: E402
 import media  # noqa: E402
 import memory  # noqa: E402
 import tasks  # noqa: E402
@@ -76,21 +81,29 @@ import pc_events  # noqa: E402
 import phone  # noqa: E402
 import permissions  # noqa: E402
 import settings  # noqa: E402
+import setup_check  # noqa: E402
+import registry  # noqa: E402
 import sources  # noqa: E402
 import tools_actions  # noqa: E402
+import tools_computer  # noqa: E402
 import tools_local  # noqa: E402
 import tools_web  # noqa: E402
 import indexer  # noqa: E402
 import tg  # noqa: E402
+import undo  # noqa: E402
 import voice  # noqa: E402
 
 MOD_NOREPEAT, WM_HOTKEY = 0x4000, 0x312
+NEW_ASK_KEY = 0x8001  # WM_APP + 1, to the hotkey thread: the shortcut for selected text changed
 HOTKEY = "Ctrl+Alt+L"  # change it from the tray menu (saved in local_settings.py)
+ASK_KEYS = ("Ctrl+Alt+K", "Ctrl+Alt+J", "Ctrl+Shift+Space", "Ctrl+Alt+Space")  # to ask about the selected text (Settings › General)
+READY_SECONDS = 8  # an answer that took longer than this says it's ready, if you're in another window by then
 CHAT = HERE / "chat.json"  # the popup's conversation, so it's still there after a restart
 CHATS = HERE / "chats"  # the app's conversations, one file each
 VOICES = [("af_heart", "Heart (American)"), ("af_bella", "Bella (American)"), ("af_sarah", "Sarah (American)"),
           ("bf_emma", "Emma (British)"), ("bf_isabella", "Isabella (British)"), ("hf_alpha", "Alpha (Hindi)")]
 PREFS = HERE / "prefs.json"  # what the toggles were left at: speak answers, listen for "Hey Lucky"
+DOWNLOADS = Path.home() / "Downloads"  # exported chats go here
 PASTED = HERE / "pasted"  # pictures pasted into a question: kept, as follow-up questions may need them again
 REINDEX_HOURS = 6  # a full pass of all drives this often (and from the tray menu: Reindex now)
 LIVE = False  # True: also watch for changes, so a file you save, rename or delete shows up within LIVE_SECONDS.
@@ -120,8 +133,12 @@ except ImportError:
     pass
 
 DEFAULT_MODEL, DEFAULT_HISTORY = settings.MODEL, settings.HISTORY  # before the Settings page's choices
-SWITCHES = {"think": (settings, "THINK"), "route": (settings, "ROUTE")}  # Settings page: name -> where it lives
+SWITCHES = {"think": (settings, "THINK"), "route": (settings, "ROUTE"), "computer": (settings, "COMPUTER"),
+            "gaming_unload": (settings, "GAMING_UNLOAD")}  # Settings page: name -> where it lives
 SLIDERS = {"speed": (voice, "SPEED", 0.7, 1.4), "pause": (voice, "SILENCE_SECONDS", 0.5, 2.5)}  # and the range allowed
+NUMBERS = {"context": (settings, "NUM_CTX", (16384, 24576, 32768)), "sends": (tg, "SENDS_PER_HOUR", (1, 3, 5, 10)),  # the choices
+           "hours": (sys.modules[__name__], "REINDEX_HOURS", (3, 6, 12, 24))}
+PROGRAMS = {"computer_apps": (settings, "COMPUTER_APPS"), "games": (settings, "GAMES")}  # lists of .exe names
 LOOKS = {"theme": ("auto", "dark", "light"), "size": ("small", "normal", "large", "larger"), "motion": ("full", "calm", "off")}
 
 u32 = ctypes.windll.user32
@@ -295,7 +312,7 @@ STEPS = {  # what each tool is doing, in plain words, and which argument to show
     "run_command": ("Running a command", "command"), "send_message": ("Messaging", "to"), "call": ("Calling", "to"),
     "telegram_chats": ("Checking Telegram", ""), "telegram_read": ("Reading Telegram", "chat"),
     "telegram_search": ("Searching Telegram", "query"), "telegram_download": ("Downloading from Telegram", "chat"),
-    "pc_controls": ("Changing the PC's controls", ""), "recycle_item": ("Sending to the Recycle Bin", "path"),
+    "undo": ("Undoing", ""), "pc_controls": ("Changing the PC's controls", ""), "recycle_item": ("Sending to the Recycle Bin", "path"),
 }
 SEARCHES = {"search_content", "search_meaning", "find_files", "find_folders", "list_dir", "recent_files", "browser_history"}
 
@@ -328,14 +345,78 @@ def chat_file(cid):
     return CHATS / f"{cid}.json"
 
 
+def change_chat(cid, keep_time=True, **changes):
+    """Rewrites parts of a saved chat (made if it's new). keep_time: renaming or pinning doesn't make it look recent."""
+    f = chat_file(cid)
+    old, was = (json.loads(f.read_text(encoding="utf-8")), f.stat().st_mtime_ns) if f.exists() else ({}, None)
+    CHATS.mkdir(exist_ok=True)
+    tmp = f.with_suffix(".tmp")
+    tmp.write_text(json.dumps({**old, **changes}, ensure_ascii=False), encoding="utf-8")
+    os.replace(tmp, f)
+    if keep_time and was:
+        os.utime(f, ns=(was, was))
+
+
+def search_chats(query):
+    """Saved chats with all these words in their title, questions or answers: as list_chats, with a bit of the text."""
+    words = query.lower().split()
+    out = []
+    for c in list_chats() if words else []:  # ponytail: reads every chat each time; an index if there are thousands
+        try:
+            saved = json.loads(chat_file(c["id"]).read_text(encoding="utf-8"))["messages"]
+        except (OSError, ValueError, KeyError):
+            continue
+        texts = [RECORD.sub("", m["content"]) for m in saved]
+        everything = "\n".join([c["title"], *texts]).lower()
+        if not all(w in everything for w in words):
+            continue
+        n, at = next(((i, t.lower().find(w)) for w in words for i, t in enumerate(texts) if w in t.lower()), (0, 0))
+        text = texts[n] if texts else ""
+        start = max(at - 30, 0)
+        out.append({**c, "turn": n // 2, "snippet": ("…" if start else "") + " ".join(text[start:at + 70].split())})
+    return out[:50]
+
+
+def chat_text(title, messages, plain=False):
+    """A chat as Markdown, without the notes only the model sees. plain: for Word and PDF, which have no tables or code
+    here: a table's rows become lines, and code keeps a bar in front (so a # comment isn't taken for a heading)."""
+    out = [f"# {title}"]
+    for q, a in zip(messages[::2], messages[1::2]):
+        out.append(f"## {' '.join(q['content'].split())}")
+        if q.get("quote"):
+            out.append("About this text: " + " ".join(q["quote"].split())[:500])
+        if q.get("files"):
+            out.append("Attached: " + ", ".join(Path(f).name for f in q["files"]))
+        lines, code = [], False
+        for ln in RECORD.sub("", a["content"]).splitlines():
+            if plain and ln.strip().startswith("```"):
+                code = not code
+            elif plain and code:
+                lines.append("│ " + ln)
+            elif plain and ln.strip().startswith("|"):
+                cells = [c.strip() for c in ln.strip().strip("|").split("|")]
+                if not all(re.fullmatch(r":?-{2,}:?", c) for c in cells):
+                    lines.append("- " + "  ·  ".join(cells))
+            else:
+                lines.append(re.sub(r"^#{1,2} ", "### ", ln) if not code and not ln.startswith("```") else ln)
+                code = code != (not plain and ln.strip().startswith("```"))
+        out.append("\n".join(lines))
+        used = [s.get("path") or s.get("url") or s["name"] for s in a.get("sources", []) if s["how"] == "read"]
+        if used:
+            out.append("Sources: " + ", ".join(used))
+    return "\n\n".join(out) + "\n"
+
+
 def list_chats():
+    """The saved chats, pinned ones first, then the newest."""
     out = []
     for f in sorted(CHATS.glob("*.json"), key=lambda f: -f.stat().st_mtime) if CHATS.exists() else []:
         try:
-            out.append({"id": f.stem, "title": json.loads(f.read_text(encoding="utf-8"))["title"], "when": f.stat().st_mtime})
+            c = json.loads(f.read_text(encoding="utf-8"))
+            out.append({"id": f.stem, "title": c["title"], "when": f.stat().st_mtime, "pinned": bool(c.get("pinned"))})
         except (OSError, ValueError, KeyError):
             pass
-    return out
+    return sorted(out, key=lambda c: not c["pinned"])
 
 
 ACTIONS = {name for name, risk in permissions.RISK.items() if risk in ("act", "local")}  # tools that change something
@@ -352,11 +433,41 @@ def record(done, not_done=()):
     return f"\n\n⟨nothing was done this turn{': ' + '; '.join(not_done) if not_done else ''}⟩"
 
 
+def ideas(p):
+    """What the start screen suggests: {"mode", "list"}. smart: short questions asked at least twice, from the saved
+    chats (nothing else is kept for this); own: the user's list; off: none."""
+    mode = p.get("ideas", "smart")
+    if mode != "smart":
+        return {"mode": mode, "list": p.get("my_ideas", []) if mode == "own" else []}
+    count, said = collections.Counter(), {}
+    for c in list_chats()[:200]:
+        try:
+            messages = json.loads(chat_file(c["id"]).read_text(encoding="utf-8"))["messages"]
+        except (OSError, ValueError, KeyError):
+            continue
+        for m in messages[::2]:
+            q = " ".join(m["content"].split())
+            if 6 <= len(q) <= 60 and not m.get("files") and not m.get("quote"):
+                key = q.lower().strip(" ?!.")
+                count[key] += 1
+                said.setdefault(key, q)
+    return {"mode": mode, "list": [said[k] for k, n in count.most_common(4) if n > 1]}
+
+
+def nothing_done(answer):
+    """Did this saved answer change nothing? Then asking its question again may take its place."""
+    m = RECORD.search(answer["content"])
+    return bool(m) and m[1] == "nothing was done"
+
+
 def turns(messages):
     """Earlier messages as the page shows them: [{q, html}], with files and sources where there were any."""
     return [{"q": q["content"], "html": markdown(RECORD.sub("", a["content"])),
              **({"files": [file_card(f) for f in q["files"]]} if q.get("files") else {}),
-             **({"sources": sources_html(a["sources"])} if a.get("sources") else {})}
+             **({"quote": q["quote"]} if q.get("quote") else {}),
+             **({"sources": sources_html(a["sources"])} if a.get("sources") else {}),
+             **({"undo": a["undo"]} if undo.state(a.get("undo")) == "open" else {}),
+             **({"again": True} if nothing_done(a) else {})}
             for q, a in zip(messages[::2], messages[1::2])]
 
 
@@ -500,8 +611,10 @@ def place(h, x, y, w, ht):
     u32.SetWindowPos(h, None, x, y, w, ht, 0x0214)  # SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOOWNERZORDER
 
 
+@functools.lru_cache(None)
 def page(name):
-    """ui/<name>.html with the shared style, script and logo put inline (no web server, nothing from the internet)."""
+    """ui/<name>.html with the shared style, script and logo put inline (no web server, nothing from the internet).
+    Read once: after an update, a window opened again must still match the code that is running."""
     ui = HERE / "ui"
     text = (ui / f"{name}.html").read_text(encoding="utf-8")
     logo = base64.b64encode((HERE / "assets" / "logo-34.png").read_bytes()).decode()
@@ -550,6 +663,7 @@ class Lucky:
         media.VOICE = self.voice  # (dictation and meetings use the same microphone stream)
         phone.ASK = self.phone_ask
         self.api = api = Api(self)
+        page("app")  # (its window opens later, maybe after an update of the files)
         self.popup = webview.create_window("LuckyLook", html=page("popup"), js_api=api, width=POPUP[0], height=POPUP[1],
                                            hidden=True, frameless=True, easy_drag=False, on_top=True,
                                            background_color="#1c1c1e")
@@ -622,25 +736,57 @@ class Lucky:
         if not pc_events.foreground_hook():  # the app in front: on this thread, which pumps messages
             print("foreground events: Windows refused the hook", flush=True)
         pc_events.watch_memory()
+        self.hot_thread = ctypes.windll.kernel32.GetCurrentThreadId()
+        self.take_ask_key()
         msg = wintypes.MSG()
         while u32.GetMessageW(ctypes.byref(msg), None, 0, 0) > 0:
             if msg.message == WM_HOTKEY:
-                self.q.put(("toggle", None))
+                self.q.put(("toggle" if msg.wParam == 1 else "selected", None))
+            elif msg.message == NEW_ASK_KEY and not msg.hWnd:
+                self.take_ask_key()
             else:
                 u32.DispatchMessageW(ctypes.byref(msg))  # tray clicks
+
+    def take_ask_key(self):
+        """Registers the shortcut for asking about selected text (on the thread that gets the key presses)."""
+        u32.UnregisterHotKey(None, 2)
+        key = self.prefs.get("ask_key", ASK_KEYS[0])
+        self.ask_key_error = ""
+        if key:
+            mods, vk = parse_hotkey(key)
+            if not u32.RegisterHotKey(None, 2, mods | MOD_NOREPEAT, vk):
+                self.ask_key_error = f"{key} is used by another app: choose another one."
+
+    def selected(self):
+        """The shortcut was pressed: the popup opens with the text selected in the app in front."""
+        text, why = tools_computer.selection(sources.MAX_QUOTE)  # (first: the popup takes the keyboard)
+        if not self.shown:
+            self.toggle()
+        self.popup.run_js(f"LL.selected({json.dumps(text)}, {json.dumps(why)})")
 
     def index_loop(self):
         """A full pass every REINDEX_HOURS, counted from the last one (so a restart doesn't redo it), and whenever
         Reindex now is clicked. With LIVE, file changes in between reach the index within LIVE_SECONDS."""
         changes = indexer.Watcher(indexer.ROOTS) if LIVE else None  # before the pass, so changes during it count
-        next_full = indexer.last_full() + REINDEX_HOURS * 3600
+        hours = REINDEX_HOURS
+        next_full = indexer.last_full() + hours * 3600
         meaning = pictures = True  # documents may need meaning vectors, pictures descriptions (each says when done)
         meaning_retry = picture_retry = held = 0
         try:
             indexer.migrate_paths()  # once, after an update: the fast filename search (a minute or so)
         except Exception as e:
             print(f"index upgrade: {e!r}", flush=True)
+        try:
+            indexer.forget_secrets()
+        except Exception as e:  # busy: at the next start (read_file refuses them anyway)
+            print(f"index secrets: {e!r}", flush=True)
         while True:
+            if LIVE:  # (or just turned on, or a drive added, in Settings)
+                changes = changes or indexer.Watcher([])
+                changes.follow(indexer.ROOTS)
+            if hours != REINDEX_HOURS:  # changed in Settings
+                next_full += (REINDEX_HOURS - hours) * 3600
+                hours = REINDEX_HOURS
             due = time.time() >= next_full
             held = held or (due and not modes.get("full_pass") and time.time())  # since when Eco or Gaming held it back
             if self.reindex.is_set() or due and (modes.get("full_pass") or time.time() - held >= MAX_DEFER):
@@ -660,6 +806,7 @@ class Lucky:
                 continue
             if changes:
                 paths = changes.take()
+                paths = paths if LIVE else ()  # (turned off: what it saw is let go)
                 if paths is None:  # Windows dropped some changes: only a full pass can catch up
                     next_full = 0
                     continue
@@ -706,6 +853,8 @@ class Lucky:
                     self.widget_on = not self.widget_on  # tab_loop moves the tab within a second
                 elif kind == "wake":
                     self.woken()
+                elif kind == "selected":
+                    self.selected()
                 elif kind == "app":
                     self.open_app()
                 elif kind == "quit":
@@ -920,16 +1069,32 @@ class Lucky:
 
     # --- answering ---
 
-    def ask(self, where, cid, question, spoken=False, files=()):
+    def ask(self, where, cid, question, spoken=False, files=(), redo=False, quote=""):
         if not self.answering.acquire(blocking=False):
             self.js(where, "LL.fail('LuckyLook is answering in another window. Try again when it’s done.')")
             return
         try:
-            self.answer(where, cid, question, spoken, files)
+            start = time.time()
+            self.answer(where, cid, question, spoken, files, redo, quote)
+            if time.time() - start > READY_SECONDS:
+                self.nudge(where, "Your answer is ready")
         finally:
             self.answering.release()
 
-    def answer(self, where, cid, question, spoken=False, files=()):
+    def nudge(self, where, text):
+        """A notification when something waits in a LuckyLook window that isn't being looked at. Clicking it opens
+        that window. Never says what the question or the answer was: others may see the screen."""
+        seen = self.shown if where == "popup" else self.app and u32.GetForegroundWindow() == self.app_hwnd
+        if seen or not self.tray or not self.prefs.get("notify", True):
+            return
+        try:
+            self.tray.notify("LuckyLook", text, "toggle" if where == "popup" else "app")
+        except OSError as e:
+            print(f"notification: {e}", flush=True)
+
+    def answer(self, where, cid, question, spoken=False, files=(), redo=False, quote=""):
+        """redo: this question takes the place of the last one, if that changed nothing (Edit, Ask again). The old
+        answer is only let go of once there's a new one to save."""
         self.stop.clear()
         self.voice.shut_up()
         self.spoken_turn = speak = spoken and self.prefs["speak"]
@@ -937,6 +1102,8 @@ class Lucky:
             history = self.history
         else:
             history = json.loads(chat_file(cid).read_text(encoding="utf-8"))["messages"] if chat_file(cid).exists() else []
+        if redo and history and nothing_done(history[-1]):
+            history = history[:-2]
         text, sent, steps, done, not_done, start = [""], [0.0], [], [], [], time.time()
         used = sources.Sources()
 
@@ -965,25 +1132,25 @@ class Lucky:
 
         note = ""
         try:
-            reply = agent.ask(sources.with_files(question, files), sources.for_model(history[-KEEP_HISTORY:]), on_text=on_text, on_tool=on_tool, on_result=on_result,
-                              on_confirm=lambda t: self.confirm(where, t), stop=self.stop, spoken=speak)
+            reply = agent.ask(sources.with_files(question, files, quote), sources.for_model(history[-KEEP_HISTORY:]), on_text=on_text, on_tool=on_tool, on_result=on_result,
+                              on_confirm=lambda t: (self.nudge(where, "Waiting for your Allow or Deny"), self.confirm(where, t))[1], stop=self.stop, spoken=speak)
         except agent.Stopped:
             reply, note = text[0].strip() + "\n\n(stopped)", "stopped"
         except Exception as e:
             reply, note = text[0], f"⚠ {e}"
+        changed = undo.GROUP["id"] if undo.state(undo.GROUP["id"]) == "open" else ""
         if reply.strip():
-            history = history + [{"role": "user", "content": question, **({"files": list(files)} if files else {})},
+            history = history + [{"role": "user", "content": question, **({"files": list(files)} if files else {}),
+                                  **({"quote": quote} if quote else {})},
                                  {"role": "assistant", "content": reply + record(done, not_done),
-                                  **({"sources": used.list()} if used.list() else {})}]
+                                  **({"sources": used.list()} if used.list() else {}), **({"undo": changed} if changed else {})}]
             if where == "popup":
                 self.history = history[-KEEP_HISTORY:]
                 CHAT.write_text(json.dumps(self.history, ensure_ascii=False), encoding="utf-8")  # back after a restart
             else:
-                CHATS.mkdir(exist_ok=True)
-                old = json.loads(chat_file(cid).read_text(encoding="utf-8")) if chat_file(cid).exists() else {}
-                chat_file(cid).write_text(json.dumps({"title": old.get("title") or question[:60], "messages": history},
-                                                     ensure_ascii=False), encoding="utf-8")
-        meta = {"seconds": round(time.time() - start, 1), "steps": steps, "note": note, "sources": sources_html(used.list())}
+                change_chat(cid, keep_time=False, messages=history, **({} if chat_file(cid).exists() else {"title": question[:60]}))
+        meta = {"seconds": round(time.time() - start, 1), "steps": steps, "note": note, "sources": sources_html(used.list()),
+                "saved": bool(reply.strip()), "again": not done, "undo": changed}
         self.js(where, f"LL.done({json.dumps(markdown(reply))}, {json.dumps(meta)}, {json.dumps(reply)})")
         if speak and not note:
             self.voice.say(reply, then=(lambda: self.follow_up(where)) if self.prefs.get("conversation", True) else None)
@@ -1161,9 +1328,12 @@ class Lucky:
 
     def connect_telegram(self):
         """A console window where the user connects their Telegram once (app id, phone number, code): tg.py login."""
+        self.console("tg.py", "login")
+
+    def console(self, *args):
+        """Runs LuckyLook's own Python in a console window of its own."""
         exe = Path(sys.executable).with_name("python.exe")  # with a console, to type into
-        subprocess.Popen([str(exe if exe.exists() else sys.executable), str(HERE / "tg.py"), "login"], cwd=HERE,
-                         creationflags=0x10)  # CREATE_NEW_CONSOLE
+        subprocess.Popen([str(exe if exe.exists() else sys.executable), *args], cwd=HERE, creationflags=0x10)  # CREATE_NEW_CONSOLE
 
     def edit(self, name, example):
         """Opens one of LuckyLook's settings files in Notepad, starting it from its example if it's not there yet."""
@@ -1184,7 +1354,7 @@ class Api:
     def __init__(self, lucky):
         self._l = lucky
 
-    def ask(self, where, cid, text, spoken=False, files=()):
+    def ask(self, where, cid, text, spoken=False, files=(), redo=False, quote=""):
         """Returns the chat's id (a new one for the app's first question)."""
         text = (text or "").strip()
         if where == "popup" and text in ("/new", "/widget", "/quit"):
@@ -1200,7 +1370,7 @@ class Api:
         if where == "app" and not cid:
             cid = uuid.uuid4().hex[:12]
         files = [str(f) for f in files or () if not sources.refuse(str(f))][:sources.MAX_FILES]
-        threading.Thread(target=self._l.ask, args=(where, cid, text, bool(spoken), files), daemon=True).start()
+        threading.Thread(target=self._l.ask, args=(where, cid, text, bool(spoken), files, bool(redo), str(quote or "")[:sources.MAX_QUOTE]), daemon=True).start()
         return cid
 
     def pick_files(self, where):
@@ -1244,7 +1414,7 @@ class Api:
     # --- the app's Settings page ---
 
     def settings(self):
-        p, name, linked = self._l.prefs, "", tg.connected()
+        p, name, linked, kept = self._l.prefs, "", tg.connected(), settings.accounts()
         if linked:
             try:
                 name = tg.me()
@@ -1265,8 +1435,83 @@ class Api:
                 "history": bool(settings.HISTORY), "history_fixed": not DEFAULT_HISTORY, "live": p.get("live", LIVE),
                 "startup": startup_link().exists(), "folder": str(HERE), "models_auto": DEFAULT_MODEL,
                 "private": [{"path": f, "fixed": f in indexer.FIXED_PRIVATE} for f in indexer.PRIVATE],
-                "services": {n: connectors.connected(k) for k, n in (("google", "Google"), ("github", "GitHub"), ("notion", "Notion"), ("todoist", "Todoist"))},
+                **{k: getattr(home, name) for k, (home, name, _) in NUMBERS.items()},
+                **{k: list(getattr(home, name)) for k, (home, name) in PROGRAMS.items()},
+                "keys": {k: "here" if k in kept else "file" if settings.LOCAL_VALUES[k] else "" for k in settings.ACCOUNT_KEYS},  # never the keys
+                "google_signed_in": connectors.GOOGLE_TOKEN.exists(), "google_write": settings.GOOGLE_WRITE,
+                "edge": settings.EDGE_PROFILE, "edges": edge_profiles(),
+                "drives": [{"path": d, "on": d in indexer.ROOTS} for d in dict.fromkeys([*fixed_drives(), *indexer.ROOTS])],
+                "ideas": p.get("ideas", "smart"), "my_ideas": p.get("my_ideas", []), "notify": p.get("notify", True),
+                "ask_key": p.get("ask_key", ASK_KEYS[0]), "ask_keys": ASK_KEYS, "ask_key_error": getattr(self._l, "ask_key_error", ""),
+                "private_windows": [{"title": w, "fixed": w in settings.FIXED_PRIVATE_WINDOWS} for w in settings.PRIVATE_WINDOWS],
                 "pasted": len(list(PASTED.glob("*.png"))) if PASTED.exists() else 0, "chats": len(list_chats())}
+
+    def _set_drives(self, drives):
+        if not drives:
+            raise ValueError("Keep at least one drive, or LuckyLook can't find any files.")
+        gone, new = [d for d in indexer.ROOTS if d not in drives], [d for d in drives if d not in indexer.ROOTS]
+        try:
+            for d in gone:
+                indexer.forget(d)
+        except RuntimeError:
+            raise ValueError("The index is being updated right now. Try again when it's done.") from None
+        self._l.prefs["roots"] = drives
+        apply_prefs(self._l.prefs)
+        if new:
+            self._l.reindex.set()
+
+    def set_key(self, name, value):
+        """Settings › Accounts: keeps a service's key ("" takes it away again). The page never gets a key back."""
+        settings.set_account(name, value or None)
+        if name.startswith("GOOGLE"):
+            connectors._access.clear()
+        if name == "PHONE_BOT_TOKEN" and self._l.prefs.get("phone"):
+            phone.stop()
+            why = phone.start() if value else ""
+            if why or not value:
+                self._l.prefs["phone"] = False
+                save_prefs(self._l.prefs)
+        return self.settings()
+
+    def google_sign_out(self):
+        connectors.GOOGLE_TOKEN.unlink(missing_ok=True)
+        connectors._access.clear()
+        return self.settings()
+
+    def check_accounts(self):
+        """What each connected service says it is (asked only when the button is pressed)."""
+        return str(execution.run_tool("connections", {}))
+
+    def setup(self):
+        return setup_check.run()
+
+    def private_window(self, title, on):
+        settings.set_private_window(title, bool(on))
+        return self.settings()
+
+    def about(self):
+        """me.md, for the box in Settings › Answers."""
+        for name in ("me.md", "me.example.md"):
+            if (HERE / name).exists():
+                return (HERE / name).read_text(encoding="utf-8")
+        return ""
+
+    def save_about(self, text):
+        me = HERE / "me.md"
+        if me.exists() and me.read_text(encoding="utf-8") != text and tools_actions.to_recycle_bin(str(me)):
+            raise ValueError("The old version couldn't be moved to the Recycle Bin, so nothing was changed.")
+        me.write_text(text, encoding="utf-8")
+
+    def reset_settings(self):
+        """Back to the defaults, except what protects or connects something; the old ones are kept next to them."""
+        p = self._l.prefs
+        keep = {k: p[k] for k in ("roots", "phone", "computer_apps", "history", "online") if k in p}
+        if PREFS.exists():
+            shutil.copyfile(PREFS, PREFS.with_name("prefs.json.before-restore"))
+        p.clear()
+        p.update({"speak": True, "wake": voice.WAKE_WORD, **keep})
+        save_prefs(p)
+        self._l.q.put(("restart", None))
 
     def models(self):
         """The chat models Ollama has on this PC (its own request: Ollama may be slow or off)."""
@@ -1378,6 +1623,37 @@ class Api:
         elif name in SWITCHES or name in ("history", "live"):
             p[name] = bool(value)
             apply_prefs(p)
+            if name == "gaming_unload":
+                modes.update("settings")
+        elif name in NUMBERS and value in NUMBERS[name][2]:
+            p[name] = value
+            apply_prefs(p)
+        elif name in PROGRAMS:
+            got = list(dict.fromkeys(str(x).strip() for x in value if str(x).strip()))[:50]
+            got = [x if x.lower().endswith(".exe") else x + ".exe" for x in got]
+            if any(re.search(r'[\\/:*?"<>|]', x) for x in got):
+                raise ValueError("Use the program's file name only, like Spotify.exe.")
+            p[name] = got
+            apply_prefs(p)
+            modes.update("settings")
+        elif name == "roots":
+            self._set_drives([d for d in dict.fromkeys(value) if d in {*fixed_drives(), *indexer.ROOTS}])
+        elif name == "edge":
+            if value not in edge_profiles():
+                raise ValueError("That Edge profile isn't there, or it's private.")
+            settings.set_account("EDGE_PROFILE", value)
+        elif name == "google_write":
+            settings.set_account("GOOGLE_WRITE", bool(value))
+        elif name == "notify":
+            p["notify"] = bool(value)
+        elif name == "ask_key" and value in ("", *ASK_KEYS):
+            p["ask_key"] = value
+            u32.PostThreadMessageW(self._l.hot_thread, NEW_ASK_KEY, 0, 0)
+            time.sleep(0.2)  # (so the answer says whether Windows gave it)
+        elif name == "ideas" and value in ("smart", "own", "off") or name == "my_ideas":
+            p[name] = value if name == "ideas" else [" ".join(str(x).split())[:100] for x in value if str(x).strip()][:8]
+            for where in ("popup", "app"):
+                self._l.js(where, f"LL.ideas = {json.dumps(ideas(p))}")
         elif name in SLIDERS:
             _, _, low, high = SLIDERS[name]
             p[name] = round(min(max(float(value), low), high), 2)
@@ -1408,6 +1684,14 @@ class Api:
             lk.connect_telegram()
         elif what == "disconnect_telegram":
             tg.disconnect()
+        elif what == "google":
+            lk.console("connectors.py", "google")
+        elif what == "start_ollama":
+            start_ollama()
+        elif what in ("get_model", "get_meaning"):
+            subprocess.Popen(["ollama", "pull", settings.MODEL if what == "get_model" else indexer.EMBED_MODEL], creationflags=0x10)  # CREATE_NEW_CONSOLE
+        elif what == "get_voice":
+            lk.console("-c", "import voice; voice.download(); input('Done. Press Enter to close.')")
         elif what == "folder":
             os.startfile(HERE)
         elif what in ("hotkey", "aboutme", "private", "restart", "reindex", "quit"):
@@ -1461,6 +1745,73 @@ class Api:
 
     def delete(self, cid):
         chat_file(cid).unlink(missing_ok=True)
+
+    def commands(self):
+        """The user's own entries for the / menu: saved skills and workspaces."""
+        if not settings.TASKS_DB.exists():
+            return []
+        with contextlib.closing(tasks.connect()) as con:
+            return ([{"name": n, "what": f"Skill: {g}"[:90], "say": f"run the {n} skill"} for n, g in con.execute("select name, goal from skills order by name")] +
+                    [{"name": n, "what": "Open this workspace", "say": f"start my {n} workspace"} for (n,) in con.execute("select name from workspaces order by name")])
+
+    def ideas(self):
+        return ideas(self._l.prefs)
+
+    def search_chats(self, query):
+        return search_chats(query)
+
+    def rename(self, cid, title):
+        title = " ".join(title.split())[:120]
+        if not title:
+            raise ValueError("A chat needs a name.")
+        self._chat_there(cid)
+        change_chat(cid, title=title)
+
+    def pin(self, cid, on):
+        self._chat_there(cid)
+        change_chat(cid, pinned=bool(on))
+
+    def _chat_there(self, cid):
+        if not chat_file(cid).exists():
+            raise ValueError("That chat isn't saved (yet).")
+
+    def export_chat(self, cid, kind):
+        """Saves a chat to Downloads (md, docx or pdf) and shows the file."""
+        maker = {"md": None, "docx": tools_actions.document, "pdf": tools_actions.document}[kind]
+        c = json.loads(chat_file(cid).read_text(encoding="utf-8"))
+        name = re.sub(r'[\\/:*?"<>|\x00-\x1f]', "", c["title"])[:60].strip(" .") or "Chat"
+        out, n = DOWNLOADS / f"{name}.{kind}", 2
+        while out.exists():
+            out, n = DOWNLOADS / f"{name} ({n}).{kind}", n + 1
+        text = chat_text(c["title"], c["messages"], plain=bool(maker))
+        if maker:
+            said = maker(str(out), text, False)
+            if isinstance(said, permissions.Failed):
+                raise ValueError(str(said))
+        else:
+            out.write_text(text, encoding="utf-8")
+        self.reveal(str(out))
+        return out.name
+
+    def undo_what(self, gid):
+        """What the Undo button under an answer would put back, to show before doing it ("": nothing any more)."""
+        group = undo.find(gid)
+        return undo.describe(group) if undo.can(group) else ""
+
+    def undo(self, gid):
+        """The Undo button, after the page showed what it does and the user agreed."""
+        if not self._l.answering.acquire(blocking=False):
+            raise ValueError("Wait until the current answer is finished.")
+        try:
+            group = undo.find(gid)
+            if not undo.can(group):
+                raise ValueError("There's nothing left to undo here.")
+            said = undo.run(group)
+        finally:
+            self._l.answering.release()
+        failed = isinstance(said, permissions.Failed)
+        audit.audit("undo", "failed" if failed else "allowed", [(undo.describe(group).partition("\n")[0].rstrip(":"), True)])
+        return {"ok": not failed, "text": str(said), "left": undo.state(gid) == "open"}
 
     def backup(self, folder, passphrase):
         """Settings › Backup: an encrypted backup into folder (e.g. a OneDrive folder, to restore on another PC)."""
@@ -1564,14 +1915,41 @@ class Api:
 def apply_prefs(p):
     """Puts the Settings page's choices where they're used (only ones made there: local_settings.py decides the rest)."""
     global LIVE
-    for k, (home, name, *_) in {**SWITCHES, **SLIDERS}.items():
+    for k, (home, name, *_) in {**SWITCHES, **SLIDERS, **NUMBERS, **PROGRAMS}.items():
         if k in p:
             setattr(home, name, p[k])
     if "history" in p:
         settings.HISTORY = DEFAULT_HISTORY if p["history"] else []
     if "model" in p:
         settings.MODEL = p["model"] or DEFAULT_MODEL
-    LIVE = p.get("live", LIVE)  # (index_loop looks once, as it starts: a change needs a restart)
+    if p.get("roots"):
+        indexer.ROOTS[:] = p["roots"]
+    LIVE = p.get("live", LIVE)  # (index_loop follows within seconds)
+
+
+def fixed_drives():
+    return [d for d in (f"{c}:\\" for c in string.ascii_uppercase[2:]) if ctypes.windll.kernel32.GetDriveTypeW(d) == 3]
+
+
+def edge_profiles():
+    """{folder: name} of Edge's profiles, without the ones in a private folder."""
+    data = Path(os.path.expandvars(r"%LOCALAPPDATA%\Microsoft\Edge\User Data"))
+    try:
+        found = json.loads((data / "Local State").read_text(encoding="utf-8"))["profile"]["info_cache"]
+    except (OSError, ValueError, KeyError):
+        return {}
+    return {k: v.get("name", k) for k, v in found.items() if not indexer.private(str(data / k))}
+
+
+def start_ollama():
+    """Its own app if it's installed the usual way (tray icon, updates), else its server."""
+    app = Path(os.path.expandvars(r"%LOCALAPPDATA%\Programs\Ollama\ollama app.exe"))
+    if app.exists():
+        os.startfile(app)
+    elif shutil.which("ollama"):
+        subprocess.Popen(["ollama", "serve"], creationflags=settings.NO_WINDOW)
+    else:
+        raise ValueError("Ollama isn't installed. Get it from ollama.com/download.")
 
 
 def can_chat(model):
@@ -1717,6 +2095,7 @@ class Tray:
         u32.TrackPopupMenu.argtypes = [H, wintypes.UINT, ctypes.c_int, ctypes.c_int, ctypes.c_int, wintypes.HWND, H]
         u32.DestroyMenu.argtypes = [H]
         self.q = q
+        self.opens = ""  # the window a click on the last notification opens ("": none)
         self.ticked = lambda kind: False  # Lucky sets this: which menu items show a tick
         self.proc = WNDPROC(self.on_message)  # kept alive: Windows calls it as long as the window exists
         self.explorer_restarted = u32.RegisterWindowMessageW("TaskbarCreated")  # before the window: it gets messages at once
@@ -1734,8 +2113,9 @@ class Tray:
     def remove(self):
         ctypes.windll.shell32.Shell_NotifyIconW(2, ctypes.byref(self.nid))  # NIM_DELETE
 
-    def notify(self, title, text):
-        """A Windows notification from the tray icon."""
+    def notify(self, title, text, opens=""):
+        """A Windows notification from the tray icon. opens: what clicking it opens ("toggle", "app" or nothing)."""
+        self.opens = opens
         self.nid.flags, self.nid.info, self.nid.info_title, self.nid.info_flags = 0x17, text[:255], title[:63], 0x4
         if not ctypes.windll.shell32.Shell_NotifyIconW(1, ctypes.byref(self.nid)):  # NIM_MODIFY, NIF_INFO: the user's icon
             raise OSError("Windows didn't take the notification")  # (a reminder then counts as not shown, and is retried)
@@ -1746,6 +2126,9 @@ class Tray:
             self.q.put(("toggle", None))
         elif msg == WM_TRAY and lparam & 0xFFFF == WM_RBUTTONUP:
             self.menu()
+        elif msg == WM_TRAY and lparam & 0xFFFF == 0x405 and self.opens:  # NIN_BALLOONUSERCLICK: "your answer is ready"
+            self.q.put((self.opens, None))
+            self.opens = ""
         elif msg == self.explorer_restarted:  # Explorer crashed or restarted: the icon must be added again
             self.add()
         elif msg in (OPEN_APP, TOGGLE):  # LuckyLook started a second time (Start menu, startup)

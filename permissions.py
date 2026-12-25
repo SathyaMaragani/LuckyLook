@@ -41,7 +41,7 @@ RISK = {**dict.fromkeys(["search_content", "search_meaning", "find_files", "find
         "forget_memory": "act",  # asks first: text in a page or file mustn't be able to wipe what the user saved
         **dict.fromkeys(["open_item", "open_app", "open_website", "close_app", "move_item", "create_folder", "write_file",
                          "email_reply_draft", "event_proposal", "mcp_call", "send_draft", "add_event", "todoist_add",
-                         "edit_file", "run_command", "recycle_item", "send_message", "call", "telegram_download",
+                         "edit_file", "run_command", "recycle_item", "undo", "send_message", "call", "telegram_download",
                          "use_window"], "act")}
 OFFLINE = ("not looked up: answers from the internet are turned off (⚙ Settings › Answers from the internet). Tell the "
            "user that, and answer from this PC only.")

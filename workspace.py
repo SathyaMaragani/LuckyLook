@@ -33,10 +33,15 @@ def source_of(path):
     return p.parent / ".sources" / (p.name + ".md")
 
 
+def keeps_source(path):
+    p = Path(path)
+    return p.suffix.lower() in RICH and p.parent.resolve() == plans.out_dir().resolve()
+
+
 def keep_source(path, text):
     """Called by write_file after it made a rich document in LuckyLook's folder: its Markdown, for the editor."""
     p = Path(path)
-    if p.suffix.lower() in RICH and p.parent.resolve() == plans.out_dir().resolve():
+    if keeps_source(p):
         src = source_of(p)
         src.parent.mkdir(exist_ok=True)
         src.write_text(text, encoding="utf-8")

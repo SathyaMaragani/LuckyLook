@@ -6,6 +6,7 @@ fields, or apps outside settings.COMPUTER_APPS when that list isn't empty. Off u
 import ctypes
 import fnmatch
 import os
+import threading
 import time
 
 import desktop
@@ -55,7 +56,7 @@ def find(app):
 def refused(w):
     """Why this window is off limits, or "". Checked when it's found and again right before acting."""
     if not settings.COMPUTER:
-        return "computer control is off (local_settings.py: COMPUTER = True turns it on)"
+        return "computer control is off (the user can turn it on in Settings › Apps)"
     h, title, exe, pid = w
     if pid == os.getpid() or title.startswith("LuckyLook"):
         return "that's LuckyLook itself: it never presses its own buttons"
@@ -230,3 +231,42 @@ def act(auto, c, w, kind, name, action, text):
             if problem:
                 return permissions.Failed(f"couldn't press “{name}”: {problem}")
     return f"pressed the {kind} “{name}” in {title} (the app took the press; read_window to see the result)"
+
+
+def selection(limit=8000):
+    """(the text selected in the window in front, or "", and why there's none). For the "ask about selected text"
+    shortcut: read through UI Automation. Never by pressing Ctrl+C: that would replace what's on the clipboard, and
+    stop a program running in a terminal. Not in private windows, password boxes or LuckyLook's own windows."""
+    h = ctypes.windll.user32.GetForegroundWindow()
+    w = next((w for w in windows() if w[0] == h), None)
+    if not w or w[3] == os.getpid():
+        return "", ""
+    if any(fnmatch.fnmatch(w[1], p) for p in settings.PRIVATE_WINDOWS):
+        return "", "That window is private, so LuckyLook doesn't read it."
+    out = ["", f"{w[2] or 'That app'} doesn't let LuckyLook read what's selected. Copy it, then paste it here."]
+
+    def read():
+        try:
+            auto = uia()
+            with auto.UIAutomationInitializerInThread():
+                c = auto.GetFocusedControl()
+                if c and c.IsPassword:
+                    out[1] = "That's a password box, so LuckyLook doesn't read it."
+                    return
+                for _ in range(5):  # the control with the keyboard, or the document around it
+                    if not c:
+                        break
+                    pattern = c.GetPattern(auto.PatternId.TextPattern)
+                    if pattern:
+                        text = "\n".join(r.GetText(limit) for r in pattern.GetSelection() or []).strip()
+                        if text:
+                            out[:] = [text[:limit], ""]
+                            return
+                        out[1] = "Nothing is selected there. Select some text, then press the shortcut again."
+                    c = c.GetParentControl()
+        except Exception as e:  # the window closed meanwhile, or the app's accessibility is broken
+            print(f"selection: {e!r}", flush=True)
+    t = threading.Thread(target=read, daemon=True)
+    t.start()
+    t.join(3)  # (some apps answer slowly, or never)
+    return tuple(out)
