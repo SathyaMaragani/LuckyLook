@@ -116,11 +116,17 @@
             <div class="opt"><span><b>Quiet hours</b><small>Reminders and the briefing wait until they end, then show once. Windows' own settings aren't touched.</small></span><span class="row-btns"><input type="time" id="quiet-from" aria-label="Quiet from"><span class="hint">to</span><input type="time" id="quiet-to" aria-label="Quiet until"><input type="checkbox" class="switch" id="quiet-on" aria-label="Quiet hours"></span></div>
             <label class="opt"><span><b>Suggestions</b><small>Hints in the Today panel and the briefing, like an overdue to-do or a workflow to resume.</small></span><input type="checkbox" class="switch" data-set="suggest"></label>
           </section>
+          <section class="card" data-tab="Phone" data-icon="phone">
+            <label class="opt"><span><b>LuckyLook on my phone</b><small>Chat with this PC from the LuckyLook app on Android. It goes through your own Tailscale, encrypted; nothing is open to the internet. Actions ask on the phone first.</small><small class="warn hidden" id="link-error"></small></span><input type="checkbox" class="switch" data-set="link"></label>
+            <div class="opt"><span><b>Pair a phone</b><small>Needs Tailscale on the phone too, with the same account as this PC. The code works once, for 5 minutes.</small></span><button class="btn primary" id="pair">Show code</button></div>
+            <div id="pairing" class="pairing hidden"></div>
+            <div id="phone-list"></div>
+          </section>
           <section class="card" data-tab="Accounts" data-icon="globe">
             <div class="opt"><span><b>Telegram</b><small id="tg-status">…</small></span><span class="row-btns"><button class="btn primary" id="tg-connect" data-do="telegram">Connect…</button><button class="btn hidden" id="tg-disconnect">Disconnect</button></span></div>
             <div class="opt"><span><b>Telegram messages an hour</b><small>The most LuckyLook may send, so your account never looks like a bulk sender.</small></span><div class="seg" data-pick="sends"><button value="1">1</button><button value="3">3</button><button value="5">5</button><button value="10">10</button></div></div>
             <div id="services"></div>
-            <label class="opt"><span><b>Answer me on my phone</b><small>Ask through your own Telegram bot, once its key is saved above. It answers only you, and actions ask there first. Anyone using your Telegram could ask too.</small></span><input type="checkbox" class="switch" data-set="phone"></label>
+            <label class="opt"><span><b>Answer me in Telegram</b><small>Ask through your own Telegram bot, once its key is saved above. It answers only you, and actions ask there first. Anyone using your Telegram could ask too.</small></span><input type="checkbox" class="switch" data-set="phone"></label>
             <label class="opt"><span><b>Send email and add events</b><small>Lets LuckyLook send a draft it wrote and add calendar events, each only after your Allow. After turning this on, sign in to Google again above.</small></span><input type="checkbox" class="switch" data-set="google_write"></label>
             <div class="opt"><span><b>Check connections</b><small>Asks each connected service who you are there.</small></span><button class="btn" id="check-accounts">Check</button></div>
             <pre id="accounts-result" class="doc-text small hidden"></pre>
@@ -443,6 +449,7 @@ function fill(s) {
   $("#tg-status").textContent = (s.telegram ? "Connected" + (s.telegram_name ? " as " + s.telegram_name : "") : "Not connected") + ". Read, search, download and send with your own account.";
   $("#tg-connect").classList.toggle("hidden", s.telegram);
   $("#tg-disconnect").classList.toggle("hidden", !s.telegram);
+  showPhones(s);
   $("#hotkey-now").textContent = "Opens the popup from anywhere: " + s.hotkey;
   modelNow = s;
   $("#model-now").textContent = `Now ${s.model}. Bigger models answer better but need more graphics memory.`;
@@ -628,6 +635,34 @@ const loadAbout = () => { if (about !== document.activeElement && $("#about-save
 about.oninput = () => ($("#about-save").disabled = false);
 $("#about-save").onclick = () => api().save_about(about.value).then(() => { $("#about-save").disabled = true; LL.toast("Saved"); }).catch((e) => LL.toast(String(e.message || e)));
 $("#reset").onclick = () => { if (confirm("Put these settings back to how they were at first? LuckyLook restarts. Accounts, private folders and windows, memories and chats stay.")) api().reset_settings(); };
+// ---------- Phone ----------
+function showPhones(s) {
+  $("#link-error").textContent = s.link_error;
+  $("#link-error").classList.toggle("hidden", !s.link_error);
+  $("#pair").disabled = !s.link;
+  if (!s.link || s.phones.length > (showPhones.count ?? s.phones.length)) $("#pairing").classList.add("hidden");  // paired: the code is used up
+  if (s.phones.length > (showPhones.count ?? s.phones.length)) LL.toast("Your phone is paired");
+  showPhones.count = s.phones.length;
+  $("#phone-list").replaceChildren(...s.phones.map((p) => {
+    const row = el("div", "opt"), t = row.appendChild(el("span")), h = p.health || {}, gb = (n) => Math.round(n / 1e9);
+    t.append(el("b", "", p.name), el("small", "", [h.level != null && `Battery ${h.level}%${h.charging ? ", charging" : ""}`, h.temp && `${h.temp.toFixed(0)} °C`,
+      h.total && `${gb(h.free)} of ${gb(h.total)} GB free`, h.at ? "as of " + new Date(h.at * 1000).toLocaleString([], { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : "Paired"].filter(Boolean).join(" · ")));
+    row.appendChild(el("button", "btn", "Remove")).onclick = () => { if (confirm(`Remove ${p.name}? It can't reach LuckyLook any more until you pair it again.`)) save(api().remove_phone(p.id)); };
+    return row;
+  }));
+}
+const phones = () => { if (!$("#settings").classList.contains("hidden")) api().settings().then(showPhones); };
+window.phones = phones;  // (link.py: a phone was paired, or told how it is)
+$("#pair").onclick = async () => {
+  const box = $("#pairing"), p = await api().pair_phone().catch((e) => LL.toast(String(e.message || e)));
+  if (!p) return;
+  box.innerHTML = p.qr;
+  const t = box.appendChild(el("div"));
+  t.append(el("p", "", p.qr ? "Open LuckyLook on your phone and scan this, or type:" : "Open LuckyLook on your phone and type:"), el("code", "", p.address), el("code", "", p.code));
+  box.classList.remove("hidden");
+  clearTimeout(box.timer);
+  box.timer = setTimeout(() => box.classList.add("hidden"), p.seconds * 1000);
+};
 // ---------- Setup check ----------
 const FIXES = { start_ollama: "Start Ollama", get_model: "Download", get_meaning: "Download", get_voice: "Download", reindex: "Update now" };
 async function setup() {

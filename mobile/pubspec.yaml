@@ -1,0 +1,20 @@
+name: luckylook
+description: "LuckyLook on the phone: chat with your own PC, and see how the phone is doing."
+publish_to: 'none'
+version: 0.2.0+4
+
+environment:
+  sdk: ^3.13.4
+
+dependencies:
+  flutter:
+    sdk: flutter
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+
+flutter:
+  uses-material-design: true
+  assets:
+    - assets/logo.png

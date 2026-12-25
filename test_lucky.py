@@ -523,7 +523,7 @@ assert tg.line(doc).startswith("[7] ") and tg.line(doc).endswith(" Kiran: the bi
 real_keys_file, tg.KEYS = tg.KEYS, Path(tempfile.mkdtemp()) / "telegram.json"  # never the real login
 tg.KEYS.write_text(json.dumps({"api_id": 1, "api_hash": "x"}), encoding="utf-8")
 tg._sent_loaded = True
-tg._sent[:] = [time.time() - 3700] + [time.time() - 60] * (tg.SENDS_PER_HOUR - 1)  # one is over an hour old
+tg._sent[:] = [time.time() - 3700] + [time.time() - 30] * (tg.SENDS_PER_HOUR - 1)  # one is over an hour old
 assert tg.send_limit() is None
 tg._sent.append(time.time())
 assert "in the last hour" in tg.send_limit() and "about 60 minutes" in tg.send_limit()
@@ -3394,6 +3394,149 @@ with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as t21:
      indexer.ROOTS[:], indexer.DB, lucky.fixed_drives, lucky.edge_profiles) = old21m
     registry.refresh()
 
+
+# ---- the phone app's link: only paired phones, codes that work once, actions only after the phone's Allow ----
+import link  # noqa: E402
+real_l = (link.ASK, link.CHATS, link.CHAT, link.tailscale, link.CONFIRM_SECONDS, link.PORT, link.WAIT)
+ran_l = []
+link.tailscale = lambda *a: ran_l.append(a) or ("100.64.0.9\n" if a[0] == "ip" else "")
+with contextlib.closing(socket.socket()) as s_l:
+    s_l.bind(("127.0.0.1", 0))
+    link.PORT = s_l.getsockname()[1]
+link.WAIT = 2
+
+
+def say_l(path, key="", **body):
+    r = urllib.request.Request(f"http://127.0.0.1:{link.PORT}{path}", json.dumps(body).encode(), {"Authorization": f"Bearer {key}"})
+    try:
+        with urllib.request.urlopen(r, timeout=20) as got:
+            return got.status, json.load(got)
+    except urllib.error.HTTPError as e:
+        return e.code, json.load(e)
+
+
+link.start()
+assert link._state["server"].server_address[0] == "127.0.0.1" and ran_l[-1][:2] == ("serve", "--bg")  # never the network itself
+assert say_l("/hello")[0] == 401 and say_l("/hello", "x")[0] == 401 and say_l("/pair", code="")[0] == 403
+offer = link.new_code()
+assert offer["qr"].startswith("luckylook:100.64.0.9:") and say_l("/pair", code="WRONG")[0] == 403
+code, got = say_l("/pair", code=offer["code"].lower(), name="My <b>Phone")
+key_l = got["key"]
+assert code == 200 and say_l("/pair", code=offer["code"])[0] == 403, "a code worked twice"
+assert key_l not in link.phones_file().read_text() and "My bPhone" in link.phones_file().read_text() and indexer.SECRET.match(link.phones_file().name)
+old_l = link.new_code()
+link._state["pair"]["until"] = time.time() - 1
+assert link.pair(old_l["code"], "late") is None
+tries_l = link.new_code()
+for _ in range(link.PAIR_TRIES):
+    assert link.pair("AAAAAAAAAA", "x") is None
+assert link.pair(tries_l["code"], "x") is None, "guessing had no limit"
+code, got = say_l("/hello", key_l)
+assert code == 200 and got["running"] == [] and "pc" in got
+# a question: its events in order, fetched again after a lost connection, with the Allow request in between
+link.ASK = lambda job, q: (job.add("text", text="Working"), job.add("answer", text=f"{q}: {job.confirm('delete old.log' + chr(10) * 2 + 'for good')}"))
+_, job_l = say_l("/ask", key_l, text="tidy up")
+
+
+def until_l(kind, job, n=0):
+    seen = []
+    while not any(e["kind"] == kind for e in seen):
+        seen += say_l("/events", key_l, job=job, after=len(seen) + n)[1]["events"]
+    return seen
+
+
+seen_l = until_l("allow", job_l["job"])
+assert [e["n"] for e in seen_l] == [1, 2] and seen_l[1]["title"] == "delete old.log" and seen_l[1]["text"] == "for good"
+assert say_l("/hello", key_l)[1]["running"][0]["job"] == job_l["job"]
+assert say_l("/decide", key_l, job=job_l["job"], id="nope", ok=True)[1] == {"ok": False}
+assert say_l("/decide", key_l, job=job_l["job"], id=seen_l[1]["id"], ok=True)[1] == {"ok": True}
+assert [e["kind"] for e in until_l("done", job_l["job"])] == ["text", "allow", "decided", "answer", "done"]
+assert until_l("done", job_l["job"], 3)[0]["text"] == "tidy up: True"
+for ok_l in ("true", 1, None):  # only a real yes is a yes
+    _, j = say_l("/ask", key_l, text="x")
+    a = until_l("allow", j["job"])[-1]
+    say_l("/decide", key_l, job=j["job"], id=a["id"], ok=ok_l)
+    assert "x: False" in str(until_l("done", j["job"]))
+link.CONFIRM_SECONDS = 0.3  # no answer: Deny
+assert "x: False" in str(until_l("done", say_l("/ask", key_l, text="x")[1]["job"]))
+link.CONFIRM_SECONDS = 60
+_, j = say_l("/ask", key_l, text="x")
+until_l("allow", j["job"])
+assert say_l("/stop", key_l, job=j["job"])[0] == 200 and "x: False" in str(until_l("done", j["job"]))
+# another phone sees nothing of it; a removed one is out at once, and what it was doing ends
+other_l = link.pair(link.new_code()["code"], "Other")
+assert say_l("/events", other_l, job=j["job"])[0] == 404
+_, j = say_l("/ask", key_l, text="x")
+until_l("allow", j["job"])
+link.remove(link.who(key_l))
+assert say_l("/hello", key_l)[0] == 401 and link._state["jobs"][j["job"]].stop.is_set() and link.who(other_l)
+assert say_l("/health", other_l, level=80, temp=31.5, charging=True, free=1, total=2, model="M" * 200, junk="x")[0] == 200
+h_l = link.phones()[link.who(other_l)]["health"]
+assert h_l["level"] == 80 and len(h_l["model"]) == 60 and "junk" not in h_l
+assert say_l("/health", other_l, level="lots")[0] == 400 and say_l("/nothing", other_l)[0] == 404 and say_l("/chat", other_l, chat="../x")[0] == 400
+assert say_l("/ask", other_l, text="x" * link.MAX_BODY)[0] == 413 and say_l("/ask", other_l, text=" ")[0] == 400
+# the phone app updates itself from here: only for paired phones, and nothing is offered while there's no whole build
+app_l, link.APP = link.APP, Path(tempfile.mkdtemp())
+assert say_l("/hello", other_l)[1]["app"] is None and say_l("/app", other_l)[0] == 404
+(link.APP / "app-release.apk").write_bytes(b"PK" * 5000)
+(link.APP / "output-metadata.json").write_text('{"elements": [{"versionCode": 7, "versionName": "0.7"}]}')
+assert say_l("/hello", other_l)[1]["app"] == {"version": 7, "name": "0.7", "size": 10000} and say_l("/app")[0] == 401
+with urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:{link.PORT}/app", b"{}", {"Authorization": f"Bearer {other_l}"}), timeout=9) as r_l:
+    assert r_l.read() == b"PK" * 5000
+link.APP = app_l
+link._state["times"] = [time.time()] * link.PER_HOUR
+assert say_l("/ask", other_l, text="x")[0] == 429
+link._state["times"] = []
+# LuckyLook's side: the answer, the steps and the record of what was done, saved with the app's chats
+keep_l = (agent.ask, lucky.CHATS, lucky.PREFS, tg.connected)
+lucky.CHATS = Path(tempfile.mkdtemp()) / "chats"
+
+
+def fake_l(q, history=(), on_text=None, on_tool=None, on_result=None, on_confirm=None, stop=None, **k):
+    on_tool("pc_controls", {"action": "mute"})
+    ok = on_confirm("move a to b")
+    on_result("pc_controls", "moved a")
+    on_text("Mo"), on_text("ved")
+    return f"Moved: {ok}, {len(history)} before"
+
+
+agent.ask = fake_l
+me_l = types.SimpleNamespace(answering=threading.Lock(), js=lambda w, c: None)
+link.ASK, link.CHATS, link.CHAT = lambda job, q: lucky.Lucky.link_ask(me_l, job, q), lucky.list_chats, lucky.link_chat
+for turn in range(2):
+    _, j = say_l("/ask", other_l, text="move a", chat=job_l["chat"])
+    a = []
+    while not any(e["kind"] == "allow" for e in a):
+        a = a + say_l("/events", other_l, job=j["job"], after=len(a))[1]["events"]
+    say_l("/decide", other_l, job=j["job"], id=a[-1]["id"], ok=True)
+    while not any(e["kind"] == "done" for e in a):
+        a = a + say_l("/events", other_l, job=j["job"], after=len(a))[1]["events"]
+    assert [e["text"] for e in a if e["kind"] == "answer"] == [f"Moved: True, {turn * 2} before"], a
+assert say_l("/chat", other_l, chat=job_l["chat"])[1]["turns"][0] == {"q": "move a", "a": "Moved: True, 0 before"}
+assert say_l("/chats", other_l)[1]["chats"][0]["title"] == "move a" and "done: pc_controls" in lucky.chat_file(job_l["chat"]).read_text(encoding="utf-8")
+assert not me_l.answering.locked()
+(agent.ask, lucky.CHATS, lucky.PREFS, tg.connected) = keep_l
+# the switch in Settings: says why it can't, and stays off then
+lucky.PREFS, tg.connected = Path(tempfile.mkdtemp()) / "prefs.json", lambda: False
+me_l = types.SimpleNamespace(prefs={"speak": True, "wake": False}, widget_on=True, mic_error="", js=lambda w, c: None)
+page_api = lucky.Api(me_l)
+works_l, link.tailscale = link.tailscale, lambda *a: (_ for _ in ()).throw(ValueError("not connected"))
+with contextlib.suppress(ValueError):
+    page_api.set("link", True); raise AssertionError("switched on without Tailscale")
+assert page_api.settings()["link"] is False
+with contextlib.suppress(ValueError):
+    page_api.pair_phone(); raise AssertionError("a code while the link is off")
+link.tailscale = works_l
+s_l = page_api.set("link", True)
+assert s_l["link"] is True and [p["name"] for p in s_l["phones"]] == ["Other"] and "key" not in s_l["phones"][0]
+p_l = page_api.pair_phone()
+assert len(p_l["code"]) == 11 and (p_l["qr"] == "" or p_l["qr"].startswith("<svg"))
+assert page_api.remove_phone(s_l["phones"][0]["id"])["phones"] == [] and page_api.set("link", False)["link"] is False
+lucky.PREFS, tg.connected = keep_l[2:]
+assert ran_l[-1] == ("serve", f"--tcp={link.PORT}", "off") and link._state["server"] is None
+with contextlib.suppress(OSError):
+    say_l("/hello", other_l); raise AssertionError("still listening after it was switched off")
+(link.ASK, link.CHATS, link.CHAT, link.tailscale, link.CONFIRM_SECONDS, link.PORT, link.WAIT) = real_l
 
 # ---- selected text, / commands, start screen ideas, "your answer is ready" ----
 with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as t22:

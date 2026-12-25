@@ -79,6 +79,7 @@ import workflows  # noqa: E402
 import modes  # noqa: E402
 import pc_events  # noqa: E402
 import phone  # noqa: E402
+import link  # noqa: E402
 import permissions  # noqa: E402
 import settings  # noqa: E402
 import setup_check  # noqa: E402
@@ -407,6 +408,13 @@ def chat_text(title, messages, plain=False):
     return "\n\n".join(out) + "\n"
 
 
+def link_chat(cid):
+    """A saved chat for the phone app: text as it was written, without the notes for the model."""
+    f = chat_file(cid)
+    messages = json.loads(f.read_text(encoding="utf-8"))["messages"] if f.exists() else []
+    return [{"q": q["content"], "a": RECORD.sub("", a["content"])} for q, a in zip(messages[::2], messages[1::2])]
+
+
 def list_chats():
     """The saved chats, pinned ones first, then the newest."""
     out = []
@@ -662,6 +670,8 @@ class Lucky:
                                  on_level=self.level, paused=lambda: self.fullscreen or not modes.get("voice"))
         media.VOICE = self.voice  # (dictation and meetings use the same microphone stream)
         phone.ASK = self.phone_ask
+        link.ASK, link.CHATS, link.CHAT = self.link_ask, list_chats, link_chat
+        link.CHANGED = lambda: self.js("app", "window.phones && phones()")
         self.api = api = Api(self)
         page("app")  # (its window opens later, maybe after an update of the files)
         self.popup = webview.create_window("LuckyLook", html=page("popup"), js_api=api, width=POPUP[0], height=POPUP[1],
@@ -732,6 +742,8 @@ class Lucky:
         automations.start(alive=lambda: bool(self.tray))  # (nothing listens unless the user has automations)
         if self.prefs.get("phone", settings.PHONE):
             threading.Thread(target=lambda: print(phone.start() or "phone: listening", flush=True), daemon=True).start()
+        if self.prefs.get("link"):
+            threading.Thread(target=self.link_start, daemon=True).start()
         pc_events.register(self.tray.hwnd)  # power, battery, display: Windows tells this window
         if not pc_events.foreground_hook():  # the app in front: on this thread, which pumps messages
             print("foreground events: Windows refused the hook", flush=True)
@@ -1164,6 +1176,74 @@ class Lucky:
         finally:
             self.answering.release()
 
+    def link_start(self):
+        """As LuckyLook starts: Tailscale may still be starting too, so it's tried for a few minutes."""
+        for wait in (0, 10, 30, 60, 120):
+            time.sleep(wait)
+            if not self.prefs.get("link"):
+                return
+            try:
+                link.start()
+                self.link_error = ""
+                print("link: ready for the phone app", flush=True)
+                return
+            except ValueError as e:
+                self.link_error = str(e)
+        print(f"link: {self.link_error}", flush=True)
+
+    def link_ask(self, job, question):
+        """A question from the phone app: its steps, text and Allow requests go into the job (link.py), and the chat is
+        saved with the app's others."""
+        while not self.answering.acquire(timeout=0.5):  # one answer at a time
+            if job.stop.is_set():
+                return
+            if not job.events:
+                job.add("step", text="Waiting for the answer LuckyLook is giving on the PC")
+        try:
+            history = json.loads(chat_file(job.chat).read_text(encoding="utf-8"))["messages"] if chat_file(job.chat).exists() else []
+            done, not_done, text, used, held, sent = [], [], [""], sources.Sources(), [""], [0.0]
+
+            def flush():
+                if held[0]:
+                    job.add("text", text=held[0])
+                    held[0], sent[0] = "", time.time()
+
+            def on_text(t):
+                text[0] += t
+                held[0] += t
+                if time.time() - sent[0] >= 0.3:
+                    flush()
+
+            def on_tool(name, args):
+                flush()
+                used.tool(name, args)
+                job.add("step", text=" ".join(step_text(name, args)).strip())
+
+            def on_result(name, out):
+                used.result(name, out)
+                if name in ACTIONS:
+                    (done if getattr(out, "status", "ok") in ("ok", "allowed") else not_done).append(f"{name}: {out.splitlines()[0][:100] if out else 'done'}")
+
+            note = ""
+            try:
+                reply = agent.ask(question, sources.for_model(history[-KEEP_HISTORY:]), on_text=on_text, on_tool=on_tool, on_result=on_result,
+                                  on_confirm=lambda t: (flush(), job.confirm(t))[1], stop=job.stop)
+            except agent.Stopped:
+                reply, note = text[0].strip() + "\n\n(stopped)", "Stopped"
+            except Exception as e:
+                reply, note = text[0], f"{e}"
+            if reply.strip():
+                changed = undo.GROUP["id"] if undo.state(undo.GROUP["id"]) == "open" else ""
+                history += [{"role": "user", "content": question},
+                            {"role": "assistant", "content": reply + record(done, not_done), **({"sources": used.list()} if used.list() else {}), **({"undo": changed} if changed else {})}]
+                change_chat(job.chat, keep_time=False, messages=history, **({} if chat_file(job.chat).exists() else {"title": question[:60]}))
+                self.js("app", "chats()")
+            job.add("answer", text=reply)  # the whole of it: what was streamed may have been a first try
+            if note:
+                job.add("note", text=note)
+        finally:
+            self.answering.release()
+
     def follow_up(self, where):
         """v2.5 conversation: after a spoken answer, listen a few seconds for a follow-up, without "Hey Lucky"."""
         if self.voice.recording is not None or modes.CURRENT in ("gaming", "eco"):
@@ -1428,7 +1508,8 @@ class Api:
                 "memory": settings.MEMORY, "meaning": settings.MEMORY_MEANING, "memories": memory.listing(), "legacy": memory.import_preview(),
                 "suggest": today.SUGGEST, "briefing": today.briefing_time(), "quiet": settings.QUIET,
                 "conversation": p.get("conversation", True), "barge": voice.BARGE_IN,
-                "phone": p.get("phone", settings.PHONE),
+                "phone": p.get("phone", settings.PHONE), "link": p.get("link", False), "link_error": getattr(self._l, "link_error", ""),
+                "phones": [{"id": k, "name": v["name"], "health": v.get("health"), "seen": link._state["seen"].get(k, 0)} for k, v in link.phones().items()],
                 **{k: getattr(home, name) for k, (home, name) in SWITCHES.items()},
                 **{k: getattr(home, name) for k, (home, name, _, _) in SLIDERS.items()},
                 **{k: p.get(k, "normal" if k == "size" else options[0]) for k, options in LOOKS.items()},
@@ -1473,6 +1554,21 @@ class Api:
                 save_prefs(self._l.prefs)
         return self.settings()
 
+    def pair_phone(self):
+        """A new code for the phone app, with its QR as SVG."""
+        if not self._l.prefs.get("link"):
+            raise ValueError("Switch on the phone app link first.")
+        got = link.new_code()
+        try:
+            import segno
+        except ImportError:  # updated without install.bat: the code can still be typed
+            return {**got, "qr": ""}
+        return {**got, "qr": segno.make(got["qr"], error="m").svg_inline(scale=5, border=3, light="#fff", dark="#000")}
+
+    def remove_phone(self, pid):
+        link.remove(pid)
+        return self.settings()
+
     def google_sign_out(self):
         connectors.GOOGLE_TOKEN.unlink(missing_ok=True)
         connectors._access.clear()
@@ -1505,7 +1601,7 @@ class Api:
     def reset_settings(self):
         """Back to the defaults, except what protects or connects something; the old ones are kept next to them."""
         p = self._l.prefs
-        keep = {k: p[k] for k in ("roots", "phone", "computer_apps", "history", "online") if k in p}
+        keep = {k: p[k] for k in ("roots", "phone", "computer_apps", "history", "online", "link") if k in p}
         if PREFS.exists():
             shutil.copyfile(PREFS, PREFS.with_name("prefs.json.before-restore"))
         p.clear()
@@ -1599,6 +1695,9 @@ class Api:
             if why:
                 raise ValueError(why)
             p["phone"] = bool(value)
+        elif name == "link":
+            link.start() if value else link.stop()  # (raises with why it can't)
+            p["link"], self._l.link_error = bool(value), ""
         elif name == "tab":
             p["tab"] = self._l.widget_on = bool(value)  # tab_loop moves the tab within a second
         elif name == "online":
