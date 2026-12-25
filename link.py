@@ -207,7 +207,8 @@ def newest():
         return None
 
 
-HEALTH = {"level": int, "charging": bool, "temp": float, "free": int, "total": int, "model": str, "android": str}
+HEALTH = {"level": int, "charging": bool, "temp": float, "free": int, "total": int, "model": str, "android": str,
+          "frames": int, "slow": int, "build": int, "raster": int}  # (how smoothly the app runs: 9 of 10 frames took at most build and raster µs)
 
 
 def call(path, body, key):

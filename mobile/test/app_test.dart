@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:luckylook/link.dart';
+import 'package:luckylook/look.dart';
 import 'package:luckylook/main.dart';
 import 'package:luckylook/text.dart';
 
@@ -133,6 +134,15 @@ void main() {
     await until(find.text('Connected'));
     expect(find.text('TEST-PC'), findsOneWidget);
     expect(await t.runAsync(() => tell('phones')), "[('Test phone', 64)]");
+
+    // at rest it draws nothing at all (a phone draws the whole screen for every frame), and a touch wakes it
+    for (var i = 0; i < 620; i++) {
+      await t.pump(const Duration(milliseconds: 33));
+    }
+    expect(fx.resting, isTrue);
+    expect(binding.hasScheduledFrame, isFalse, reason: 'something keeps drawing');
+    await t.tap(find.text('TEST-PC'));
+    expect(fx.resting, isFalse);
 
     // a newer build on the PC: fetched whole by itself, installed on a press, or without asking once the app is left
     expect(find.textContaining('is ready'), findsNothing);

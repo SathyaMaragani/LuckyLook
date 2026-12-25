@@ -1,10 +1,15 @@
 // LuckyLook's look, as on the PC (ui/style.css and FX in ui/chat.js): deep glass over a soft glow, and one living
 // element, the particles. They drift, gather into a globe, swirl while it works, and turn amber when it asks.
+//
+// Any change on the screen makes the phone draw all of it again. So: the particles move on a timer of their own (30
+// times a second, not at every one of the screen's 120), and stop when nobody is looking; and nothing here blurs what's
+// behind it or draws blurred strokes, which cost the graphics chip the most.
+import 'dart:async';
 import 'dart:math';
+import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
-import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 
 /// The PC's colours, dark and light.
@@ -102,7 +107,7 @@ class Fx extends ChangeNotifier {
   final cores = <_CoreState>[];
   Size size = Size.zero;
   Offset at = Offset.zero;
-  double r = 0, spin = 0, flat = 0, comet = 0, glow = 0, idle = 0;
+  double r = 0, spin = 0, flat = 0, comet = 0, glow = 0, idle = 0, change = 9;
   bool still = false, shaped = false, swirl = false;
   bool _busy = false, _asking = false;
   bool get busy => _busy;
@@ -114,7 +119,12 @@ class Fx extends ChangeNotifier {
     wake();
   }
 
-  void wake() => idle = 0;
+  VoidCallback? onWake;  // the scene's clock starts again
+
+  void wake() {
+    idle = 0;
+    onWake?.call();
+  }
 
   /// Nothing gathers and nobody touched it for a while: it rests, and so does the battery.
   bool get resting => idle > 15 && !_busy && glow < .01;
@@ -128,6 +138,7 @@ class Fx extends ChangeNotifier {
       size = now;
     }
     idle += s;
+    change += s;
     final core = cores.where((c) => c.shows(size)).lastOrNull, goal = core?.where();
     if (goal == null && shaped) scatter(swirl ? 150 : 260);
     if (goal != null) {
@@ -136,6 +147,7 @@ class Fx extends ChangeNotifier {
       r += (goal.shortestSide / 2 - r) * k;
       swirl = core!.widget.swirl;
     }
+    if (shaped != (goal != null)) change = 0;
     shaped = goal != null;
     spin += s * (shaped && swirl ? (asking ? .7 : 4.2) : .28);
     flat += ((shaped && swirl ? .62 : 0) - flat) * min(s * 4, 1);
@@ -195,13 +207,21 @@ class _CoreState extends State<Core> {
     super.dispose();
   }
 
+  ModalRoute? route;
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    route = ModalRoute.of(context);
+    fx.wake();
+  }
+
   Rect? where() {
     final box = mounted ? context.findRenderObject() as RenderBox? : null;
     return box == null || !box.attached || !box.hasSize ? null : box.localToGlobal(Offset.zero) & box.size;
   }
 
   bool shows(Size screen) {
-    if (!widget.active || !(ModalRoute.of(context)?.isCurrent ?? true)) return false;
+    if (!widget.active || !(route?.isCurrent ?? true)) return false;
     final w = where();
     return w != null && w.center.dy > 40 && w.center.dy < screen.height - 60;
   }
@@ -214,25 +234,42 @@ class _Field extends CustomPainter {
   _Field(this.skin) : super(repaint: fx);
   final Skin skin;
 
+  /// A dot with its soft halo, drawn once and stamped: all of them go to the graphics chip together.
+  static final ui.Image _dot = () {
+    final r = ui.PictureRecorder(), c = Canvas(r);
+    for (final (w, a) in const [(30.0, .05), (20.0, .1), (13.0, .22), (8.0, 1.0)]) {
+      c.drawCircle(const Offset(32, 32), w, Paint()..color = Colors.white.withValues(alpha: a));
+    }
+    return r.endRecording().toImageSync(64, 64);
+  }();
+  static final _at = Float32List(150 * 4), _from = Float32List(150 * 4), _tint = Int32List(150);
+
   @override
   void paint(Canvas c, Size size) {
-    final ink = Paint()..blendMode = skin.dark ? BlendMode.plus : BlendMode.srcOver, lit = fx.asking ? skin.orange : null;
-    if (fx.r > 45) {
-      ink.strokeWidth = .7;
+    final mix = skin.dark ? BlendMode.plus : BlendMode.srcOver, lit = fx.asking ? skin.orange : null;
+    if (fx.r > 45) {  // the globe's lines, in four strengths instead of one call each
+      final lines = List.generate(4, (_) => <Offset>[]);
       for (final (a, b) in fx.links) {
-        final f = min(a.f, b.f);
-        if (f < .6) continue;
-        ink.color = (lit ?? skin.p2).withValues(alpha: ((f - .6) * (.9 + (a.z + b.z) * .6)).clamp(0, 1));
-        c.drawLine(Offset(a.px, a.py), Offset(b.px, b.py), ink);
+        final f = min(a.f, b.f), strong = (f - .6) * (.9 + (a.z + b.z) * .6);
+        if (f >= .6 && strong > .04) lines[min((strong * 4.6).floor(), 3)]..add(Offset(a.px, a.py))..add(Offset(b.px, b.py));
+      }
+      for (final (i, l) in lines.indexed) {
+        if (l.isNotEmpty) c.drawPoints(ui.PointMode.lines, l, Paint()..blendMode = mix..strokeWidth = .7..color = (lit ?? skin.p2).withValues(alpha: (i + .5) / 4.6));
       }
     }
     final near = fx.r < 45 ? .62 : 1.0;
-    for (final d in fx.dots) {
+    for (final (i, d) in fx.dots.indexed) {
       final front = .5 + d.z * .5, alpha = (.34 * (1 - d.f) + (.25 + .75 * front) * d.f).clamp(0.0, 1.0);
-      final colour = d.f > .4 && lit != null ? lit : d.alt ? skin.p1 : skin.p2, r = d.size * (1 + d.f * (.45 * front + .1) * near), p = Offset(d.px, d.py);
-      c.drawCircle(p, r * 3, ink..color = colour.withValues(alpha: alpha * .13));
-      c.drawCircle(p, r, ink..color = colour.withValues(alpha: alpha));
+      final scale = d.size * (1 + d.f * (.45 * front + .1) * near) / 8, n = i * 4;
+      _at[n] = scale;  // (no turning) then where its corner goes
+      _at[n + 1] = 0;
+      _at[n + 2] = d.px - 32 * scale;
+      _at[n + 3] = d.py - 32 * scale;
+      _from[n] = _from[n + 1] = 0;
+      _from[n + 2] = _from[n + 3] = 64;
+      _tint[i] = (d.f > .4 && lit != null ? lit : d.alt ? skin.p1 : skin.p2).withValues(alpha: alpha).toARGB32();
     }
+    c.drawRawAtlas(_dot, _at, _from, _tint, BlendMode.modulate, null, Paint()..blendMode = mix..filterQuality = FilterQuality.low);
   }
 
   @override
@@ -257,25 +294,34 @@ class _Comet extends CustomPainter {
         transform: GradientRotation(fx.comet * 2 * pi),
       ).createShader(all);
     final edge = RRect.fromRectAndRadius(all.deflate(1.5), Radius.circular(corner));
-    c.drawRRect(edge, ink..strokeWidth = 14..maskFilter = const MaskFilter.blur(BlurStyle.normal, 12)..color = const Color(0x99ffffff));
-    c.drawRRect(edge, ink..strokeWidth = 2.5..maskFilter = null..color = const Color(0xffffffff));
+    for (final (w, a) in const [(22.0, 0x12), (14.0, 0x1c), (8.0, 0x30), (2.5, 0xff)]) {  // the glow, without a blur
+      c.drawRRect(edge, ink..strokeWidth = w..color = Color(a << 24 | 0xffffff));
+    }
   }
 
   @override
   bool shouldRepaint(_Comet old) => old.skin != skin;
 }
 
+/// The three soft glows, painted once into a tiny picture that's stretched over the screen: they never change, and three
+/// screen-sized gradients would otherwise be worked out again for every frame.
 class _Glows extends CustomPainter {
   const _Glows(this.skin);
   final Skin skin;
+  static final _kept = <Skin, ui.Image>{};
+
+  ui.Image get picture => _kept[skin] ??= () {
+        const w = 108.0, h = 234.0;
+        final r = ui.PictureRecorder(), c = Canvas(r)..drawRect(const Rect.fromLTWH(0, 0, w, h), Paint()..color = skin.base);
+        for (final (i, (x, y, size)) in const [(.05, .08, .95), (1.02, .34, .85), (.2, 1.0, 1.0)].indexed) {
+          final p = Offset(x * w, y * h);
+          c.drawCircle(p, size * w, Paint()..shader = ui.Gradient.radial(p, size * w, [skin.glows[i], skin.glows[i].withValues(alpha: 0)]));
+        }
+        return r.endRecording().toImageSync(w.toInt(), h.toInt());
+      }();
+
   @override
-  void paint(Canvas c, Size s) {
-    c.drawRect(Offset.zero & s, Paint()..color = skin.base);
-    for (final (i, (x, y, r)) in const [(.05, .08, .95), (1.02, .34, .85), (.2, 1.0, 1.0)].indexed) {
-      final p = Offset(x * s.width, y * s.height), w = r * s.width;
-      c.drawCircle(p, w, Paint()..shader = ui.Gradient.radial(p, w, [skin.glows[i], skin.glows[i].withValues(alpha: 0)]));
-    }
-  }
+  void paint(Canvas c, Size s) => c.drawImageRect(picture, const Rect.fromLTWH(0, 0, 108, 234), Offset.zero & s, Paint()..filterQuality = FilterQuality.medium..blendMode = BlendMode.src);
 
   @override
   bool shouldRepaint(_Glows old) => old.skin != skin;
@@ -289,35 +335,67 @@ class Scene extends StatefulWidget {
   State<Scene> createState() => _SceneState();
 }
 
-class _SceneState extends State<Scene> with SingleTickerProviderStateMixin {
-  late final Ticker ticker;
-  Duration last = Duration.zero;
+class _SceneState extends State<Scene> with WidgetsBindingObserver {
+  Timer? clock;
+  int every = 0;
+  final time = Stopwatch()..start();
 
   @override
   void initState() {
     super.initState();
-    ticker = createTicker((now) {
-      final gap = (now - last).inMicroseconds / 1e6, size = MediaQuery.sizeOf(context);
-      if (last != Duration.zero && gap < 1 / (fx.shaped || fx.busy ? 50 : 26) || fx.resting && size == fx.size) return;
-      last = now;
-      if (fx.still) {
-        if (fx.idle < 1) fx.step(5, size);  // reduced motion: straight to where they belong, then nothing moves
-        return;
-      }
-      fx.step(min(gap, .05), size);
-    })..start();
+    WidgetsBinding.instance.addObserver(this);
+    fx.onWake = start;
+    start();
   }
 
   @override
   void dispose() {
-    ticker.dispose();
+    WidgetsBinding.instance.removeObserver(this);
+    fx.onWake = null;
+    clock?.cancel();
     super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState s) {
+    if (s == AppLifecycleState.resumed) {
+      fx.wake();
+    } else if (s != AppLifecycleState.inactive) {  // out of sight: nothing runs
+      clock?.cancel();
+      clock = null;
+    }
+  }
+
+  @override
+  void didChangeMetrics() => fx.wake();
+
+  /// 60 times a second for a moment while they gather or fly off, 30 otherwise, as on the PC; not at all at rest.
+  void start([int? gap]) {
+    if (clock != null && gap == null) return;
+    clock?.cancel();
+    every = gap ?? 33;
+    clock = Timer.periodic(Duration(milliseconds: every), (_) => tick());
+  }
+
+  void tick() {
+    if (!mounted) return;
+    final s = min(time.elapsedMicroseconds / 1e6, .05);
+    time.reset();
+    if (fx.resting || fx.still && fx.idle >= 1) {
+      clock?.cancel();
+      clock = null;
+      return;
+    }
+    fx.step(fx.still ? 5 : max(s, every / 1000), View.of(context).physicalSize / View.of(context).devicePixelRatio);  // (still: straight to where they belong)
+    final want = fx.change < 1.4 && !fx.still ? 16 : 33;
+    if (want != every) start(want);
   }
 
   @override
   Widget build(BuildContext context) {
     final skin = Skin.of(context);
-    fx..still = MediaQuery.disableAnimationsOf(context)..wake();
+    fx.still = MediaQuery.disableAnimationsOf(context);
+    WidgetsBinding.instance.addPostFrameCallback((_) => fx.wake());
     return AnnotatedRegion<SystemUiOverlayStyle>(
       value: (skin.dark ? SystemUiOverlayStyle.light : SystemUiOverlayStyle.dark).copyWith(statusBarColor: Colors.transparent, systemNavigationBarColor: Colors.transparent, systemNavigationBarContrastEnforced: false),
       child: Listener(
@@ -336,28 +414,27 @@ class _SceneState extends State<Scene> with SingleTickerProviderStateMixin {
 
 // ---------- pieces ----------
 
-/// A pane of glass. blur: only for what floats over other things (it costs the graphics chip).
+/// A pane of glass. solid: for what floats over other things, so they don't show through.
 class Glass extends StatelessWidget {
-  const Glass({super.key, required this.child, this.pad = const EdgeInsets.all(18), this.radius = 22, this.blur = false, this.colour, this.edge});
+  const Glass({super.key, required this.child, this.pad = const EdgeInsets.all(18), this.radius = 22, this.solid = false, this.colour, this.edge});
   final Widget child;
   final EdgeInsets pad;
   final double radius;
-  final bool blur;
+  final bool solid;
   final Color? colour, edge;
 
   @override
   Widget build(BuildContext context) {
     final s = Skin.of(context), round = BorderRadius.circular(radius);
-    final pane = DecoratedBox(
+    return DecoratedBox(
       decoration: BoxDecoration(
         borderRadius: round,
-        color: colour ?? s.panel,
+        color: colour ?? (solid ? s.menu : s.panel),
         border: Border.all(color: edge ?? s.edge),
-        gradient: colour != null ? null : LinearGradient(begin: Alignment.topLeft, end: Alignment.bottomRight, colors: [Color.alphaBlend(s.layer, s.panel), s.panel]),
+        gradient: colour != null || solid ? null : LinearGradient(begin: Alignment.topLeft, end: Alignment.bottomRight, colors: [Color.alphaBlend(s.layer, s.panel), s.panel]),
       ),
       child: Padding(padding: pad, child: child),
     );
-    return blur ? ClipRRect(borderRadius: round, child: BackdropFilter(filter: ui.ImageFilter.blur(sigmaX: 22, sigmaY: 22), child: pane)) : pane;
   }
 }
 
@@ -488,8 +565,9 @@ class _RingInk extends CustomPainter {
     if (v <= 0) return;
     final from = colour ?? s.deep, to = colour ?? s.accent;
     ink.shader = SweepGradient(colors: [to, from, to], stops: [0, .02, v.clamp(.03, 1)], transform: const GradientRotation(-pi / 2)).createShader(box);
-    c.drawArc(box, -pi / 2, 2 * pi * v, false, ink..color = const Color(0x73ffffff)..maskFilter = MaskFilter.blur(BlurStyle.normal, width));
-    c.drawArc(box, -pi / 2, 2 * pi * v, false, ink..color = const Color(0xffffffff)..maskFilter = null);
+    for (final (more, a) in [(width, 0x16), (width * .5, 0x26), (0.0, 0xff)]) {  // the glow, without a blur
+      c.drawArc(box, -pi / 2, 2 * pi * v, false, ink..strokeWidth = width + more..color = Color(a << 24 | 0xffffff));
+    }
   }
 
   @override
@@ -523,21 +601,31 @@ class Logo extends StatelessWidget {
     return Container(
       width: size, height: size, padding: EdgeInsets.all(tile ? size * .17 : 0),
       decoration: tile ? BoxDecoration(borderRadius: BorderRadius.circular(size * .28), gradient: const LinearGradient(begin: Alignment.topLeft, end: Alignment.bottomRight, colors: [Color(0xff1b2333), Color(0xff07090f)])) : null,
-      child: Image.asset('assets/logo.png', excludeFromSemantics: true),
+      child: Image.asset('assets/logo.png', cacheWidth: 256, excludeFromSemantics: true),
     );
   }
 }
 
-/// A list melts away at its lower edge instead of being cut off.
-class Melt extends StatelessWidget {
-  const Melt({super.key, required this.child});
-  final Widget child;
+/// A small turning arc, on the particles' clock (an indicator of its own would make the phone draw at full speed).
+class Spin extends StatelessWidget {
+  const Spin(this.colour, {super.key});
+  final Color colour;
   @override
-  Widget build(BuildContext context) => ShaderMask(
-        blendMode: BlendMode.dstIn,
-        shaderCallback: (r) => LinearGradient(begin: Alignment.topCenter, end: Alignment.bottomCenter, colors: const [Colors.white, Colors.white, Colors.transparent], stops: [0, r.height > 40 ? 1 - 22 / r.height : 1, 1]).createShader(r),
-        child: child,
-      );
+  Widget build(BuildContext context) => CustomPaint(painter: _SpinInk(colour, Skin.of(context).edgeHi), child: const SizedBox.expand());
+}
+
+class _SpinInk extends CustomPainter {
+  _SpinInk(this.colour, this.back) : super(repaint: fx);
+  final Color colour, back;
+  @override
+  void paint(Canvas c, Size size) {
+    final box = (Offset.zero & size).deflate(1), ink = Paint()..style = PaintingStyle.stroke..strokeWidth = 2..strokeCap = StrokeCap.round;
+    c.drawArc(box, 0, 2 * pi, false, ink..color = back);
+    c.drawArc(box, fx.comet * 9 * pi, pi * .6, false, ink..color = colour);
+  }
+
+  @override
+  bool shouldRepaint(_SpinInk o) => o.colour != colour || o.back != back;
 }
 
 /// A small dot that says how it is.
@@ -559,7 +647,7 @@ class Dock extends StatelessWidget {
   Widget build(BuildContext context) {
     final s = Skin.of(context);
     return Glass(
-      blur: true, radius: 26, pad: const EdgeInsets.all(5),
+      solid: true, radius: 26, pad: const EdgeInsets.all(5),
       child: SizedBox(
         height: 54,
         child: LayoutBuilder(builder: (_, box) {

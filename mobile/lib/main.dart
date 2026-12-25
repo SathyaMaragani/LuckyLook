@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:ui' show FrameTiming;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -14,7 +15,24 @@ const phone = MethodChannel('luckylook');
 void main() {
   WidgetsFlutterBinding.ensureInitialized();
   SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
+  WidgetsBinding.instance.addTimingsCallback(pace.addAll);
   runApp(const App());
+}
+
+/// How long the last frames took, so the PC can say whether the app runs smoothly on this phone. Times only.
+final pace = <FrameTiming>[];
+
+Map<String, int> smoothness() {
+  if (pace.length > 3000) pace.removeRange(0, pace.length - 3000);
+  if (pace.length < 30) return {};
+  int most(int Function(FrameTiming) f) => (pace.map(f).toList()..sort())[pace.length * 9 ~/ 10];  // 9 of 10 frames took at most this
+  final got = {
+    'frames': pace.length,
+    'slow': pace.where((f) => f.buildDuration.inMicroseconds > 16600 || f.rasterDuration.inMicroseconds > 16600).length,
+    'build': most((f) => f.buildDuration.inMicroseconds), 'raster': most((f) => f.rasterDuration.inMicroseconds),
+  };
+  pace.clear();
+  return got;
 }
 
 class App extends StatelessWidget {
@@ -238,7 +256,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
       if (mounted) setState(() { pcStatus = got; pcError = ''; });
       unawaited(look(got['app']));
       final h = health;
-      if (h != null) await widget.pc.call('/health', {for (final k in ['level', 'charging', 'temp', 'free', 'total', 'model', 'android']) k: h[k]});
+      if (h != null) await widget.pc.call('/health', {for (final k in ['level', 'charging', 'temp', 'free', 'total', 'model', 'android']) k: h[k], ...smoothness()});
     } on LinkError catch (e) {
       if (mounted) setState(() { pcStatus = null; pcError = e.text; });
       if (e.unpaired) await widget.onLeave();
@@ -253,7 +271,7 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
 
   @override
   Widget build(BuildContext context) {
-    final s = Skin.of(context), typing = MediaQuery.viewInsetsOf(context).bottom > 0;
+    final s = Skin.of(context);
     return Scaffold(
       body: SafeArea(
         child: Column(children: [
@@ -266,19 +284,30 @@ class _HomeState extends State<Home> with WidgetsBindingObserver {
               Btn('Update', primary: true, onTap: chatting ? null : install),
             ]),
           ))),
-          Expanded(child: IndexedStack(index: at, children: [
+          Expanded(child: Stack(children: [
+          Positioned.fill(child: IndexedStack(index: at, children: [
             ChatPage(pc: widget.pc, on: pcStatus != null, front: at == 0, onLeave: widget.onLeave, onBusy: (b) => setState(() => chatting = b)),
-            RefreshIndicator(onRefresh: refresh, color: s.accent, backgroundColor: s.menu, child: Melt(child: PhonePage(health: health, sms: sms, onSms: () async {
+            RefreshIndicator(onRefresh: refresh, color: s.accent, backgroundColor: s.menu, child: PhonePage(health: health, sms: sms, onSms: () async {
               await Navigator.push(context, MaterialPageRoute(builder: (_) => const MessagesPage()));
               refresh();
-            }))),
-            RefreshIndicator(onRefresh: refresh, color: s.accent, backgroundColor: s.menu, child: Melt(child: PcPage(pc: widget.pc, status: pcStatus, error: pcError, front: at == 2, onLeave: widget.onLeave))),
+            })),
+            RefreshIndicator(onRefresh: refresh, color: s.accent, backgroundColor: s.menu, child: PcPage(pc: widget.pc, status: pcStatus, error: pcError, front: at == 2, onLeave: widget.onLeave)),
           ])),
-          if (!typing) Padding(padding: const EdgeInsets.fromLTRB(14, 6, 14, 10), child: Dock(at: at, onGo: go)),
+          Positioned(left: 14, right: 14, bottom: 10, child: Builder(builder: (c) => MediaQuery.viewInsetsOf(c).bottom > 0 ? const SizedBox() : RepaintBoundary(child: Dock(at: at, onGo: go)))),
+          ])),
         ]),
       ),
     );
   }
+}
+
+/// What the dock covers at the bottom of a page (nothing while the keyboard is up: it hides then).
+const dockRoom = 88.0;
+
+class DockRoom extends StatelessWidget {
+  const DockRoom({super.key});
+  @override
+  Widget build(BuildContext context) => SizedBox(height: MediaQuery.viewInsetsOf(context).bottom > 0 ? 2 : dockRoom - 10);
 }
 
 // ---------- chat ----------
@@ -290,6 +319,17 @@ class Item {
   String text;
   bool? ok;
   bool sending = false;
+  Widget? _view;
+  String _of = '';
+
+  /// Its answer, laid out once: the same widget again unless the text grew.
+  Widget get view {
+    if (_view == null || _of != text) {
+      _of = text;
+      _view = RepaintBoundary(child: SelectionArea(child: Answer(text)));
+    }
+    return _view!;
+  }
 }
 
 class ChatPage extends StatefulWidget {
@@ -427,7 +467,7 @@ class _ChatPageState extends State<ChatPage> {
           context: context, backgroundColor: Colors.transparent, barrierColor: s.base.withValues(alpha: .55), isScrollControlled: true,
           builder: (c) => SafeArea(child: Padding(padding: const EdgeInsets.all(12), child: ConstrainedBox(
                 constraints: BoxConstraints(maxHeight: MediaQuery.sizeOf(c).height * .7),
-                child: Glass(blur: true, radius: 28, colour: s.menu, pad: const EdgeInsets.fromLTRB(10, 20, 10, 10), child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+                child: Glass(radius: 28, colour: s.menu, pad: const EdgeInsets.fromLTRB(10, 20, 10, 10), child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
                   Padding(padding: const EdgeInsets.fromLTRB(12, 0, 12, 12), child: Text('Earlier chats', style: display(c, 22))),
                   if (chats.isEmpty) Padding(padding: const EdgeInsets.fromLTRB(12, 0, 12, 16), child: Text('No saved chats yet', style: TextStyle(color: s.dim))),
                   Flexible(child: ListView(shrinkWrap: true, children: [
@@ -462,7 +502,7 @@ class _ChatPageState extends State<ChatPage> {
           child: Text(i.text, style: TextStyle(color: s.fg, fontSize: 15, height: 1.4, fontWeight: FontWeight.w500)),
         ));
       case 'a':
-        return Padding(padding: const EdgeInsets.symmetric(vertical: 8), child: SelectionArea(child: Answer(i.text)));
+        return Padding(padding: const EdgeInsets.symmetric(vertical: 8), child: i.view);
       case 'allow':
         final open = i.ok == null && busy;
         return Padding(padding: const EdgeInsets.symmetric(vertical: 10), child: Glass(
@@ -494,7 +534,7 @@ class _ChatPageState extends State<ChatPage> {
         return Padding(padding: const EdgeInsets.symmetric(vertical: 4), child: Row(children: [
           Container(
             width: 18, height: 18, alignment: Alignment.center, decoration: BoxDecoration(shape: BoxShape.circle, color: running ? null : s.tint),
-            child: running ? CircularProgressIndicator(strokeWidth: 2, color: s.accent, backgroundColor: s.edgeHi) : Icon(Icons.check, size: 12, color: s.accent),
+            child: running ? Spin(s.accent) : Icon(Icons.check, size: 12, color: s.accent),
           ),
           const SizedBox(width: 11),
           Expanded(child: Text(i.text, maxLines: 1, overflow: TextOverflow.ellipsis, style: TextStyle(fontSize: 13, color: s.dim))),
@@ -546,22 +586,22 @@ class _ChatPageState extends State<ChatPage> {
         RoundBtn(Icons.edit_outlined, 'New chat', onTap: busy ? null : () => setState(() { chat = ''; items.clear(); })),
       ])),
       if (lost) Rise(child: Padding(padding: const EdgeInsets.fromLTRB(16, 6, 16, 0), child: Glass(radius: 14, pad: const EdgeInsets.symmetric(horizontal: 14, vertical: 11), child: Row(children: [
-        SizedBox.square(dimension: 15, child: CircularProgressIndicator(strokeWidth: 2, color: s.orange)),
+        SizedBox.square(dimension: 15, child: Spin(s.orange)),
         const SizedBox(width: 12),
         const Expanded(child: Text('Lost the connection to your PC. Trying again…', style: TextStyle(fontSize: 13.5))),
       ])))),
       Expanded(
-        child: Melt(child: items.isEmpty ? hero(context) : ListView.builder(
+        child: items.isEmpty ? hero(context) : ListView.builder(
           reverse: true, padding: const EdgeInsets.fromLTRB(20, 8, 20, 16), itemCount: items.length + (waiting ? 1 : 0),
           itemBuilder: (c, n) {
             if (waiting && n == 0) return Padding(padding: const EdgeInsets.symmetric(vertical: 6), child: Row(children: [Core(size: 34, swirl: true, active: widget.front), const SizedBox(width: 12), Text('Thinking…', style: TextStyle(color: s.dim))]));
             final i = items.length - 1 - n + (waiting ? 1 : 0);
             return line(c, items[i], i == items.length - 1);
           },
-        )),
+        ),
       ),
-      Padding(padding: const EdgeInsets.fromLTRB(14, 6, 14, 4), child: Glass(
-        blur: true, radius: 24, pad: const EdgeInsets.fromLTRB(18, 5, 5, 5), edge: s.edgeHi,
+      Padding(padding: const EdgeInsets.fromLTRB(14, 6, 14, 8), child: Glass(
+        solid: true, radius: 24, pad: const EdgeInsets.fromLTRB(18, 5, 5, 5), edge: s.edgeHi,
         child: Row(crossAxisAlignment: CrossAxisAlignment.end, children: [
           Expanded(child: TextField(
             controller: input, minLines: 1, maxLines: 5, textCapitalization: TextCapitalization.sentences, style: const TextStyle(fontSize: 15.5, height: 1.35),
@@ -574,6 +614,7 @@ class _ChatPageState extends State<ChatPage> {
           ),
         ]),
       )),
+      const DockRoom(),
     ]);
   }
 }
@@ -601,7 +642,7 @@ class PhonePage extends StatelessWidget {
       if (level <= 15 && !charging) 'The battery is low.',
     ];
     Color of(num used) => used > .9 ? s.red : used > .75 ? s.orange : s.accent;  // as the PC's rings
-    return ListView(padding: const EdgeInsets.fromLTRB(16, 10, 16, 16), children: [
+    return ListView(padding: const EdgeInsets.fromLTRB(16, 10, 16, dockRoom), children: [
       Padding(padding: const EdgeInsets.fromLTRB(4, 0, 4, 14), child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
         Text('${h['model']}', style: display(context, 26)),
         const SizedBox(height: 5),
@@ -799,7 +840,7 @@ class PcPage extends StatelessWidget {
   Widget build(BuildContext context) {
     final st = status, s = Skin.of(context), mode = '${st?['mode'] ?? ''}';
     final num? battery = st?['battery'];
-    return ListView(padding: const EdgeInsets.fromLTRB(16, 10, 16, 16), children: [
+    return ListView(padding: const EdgeInsets.fromLTRB(16, 10, 16, dockRoom), children: [
       SizedBox(height: 210, child: Stack(alignment: Alignment.center, children: [Core(size: 190, active: front), Icon(Icons.laptop_windows, size: 44, color: s.fg)])),
       const SizedBox(height: 12),
       Text(pc.name, textAlign: TextAlign.center, style: display(context, 26)),
@@ -840,7 +881,7 @@ class PcPage extends StatelessWidget {
       Btn('Disconnect this phone', colour: s.red, onTap: () async {
         final yes = await showDialog<bool>(context: context, barrierColor: s.base.withValues(alpha: .6), builder: (c) => Dialog(
               backgroundColor: Colors.transparent, elevation: 0,
-              child: Glass(blur: true, radius: 28, colour: s.menu, pad: const EdgeInsets.all(22), child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
+              child: Glass(radius: 28, colour: s.menu, pad: const EdgeInsets.all(22), child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, children: [
                 Text('Disconnect from ${pc.name}?', style: display(c, 21)),
                 const SizedBox(height: 12),
                 Text('To use it again you’ll pair with a new code. Remove this phone in LuckyLook’s Settings › Phone on the PC too.', style: TextStyle(color: s.dim, height: 1.5)),
